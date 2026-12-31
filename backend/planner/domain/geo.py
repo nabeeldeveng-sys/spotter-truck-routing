@@ -54,14 +54,18 @@ def interpolate(xs: list[float], ys: list[float], x: float) -> float:
 
 
 def simplify(points: list[Point], tolerance_deg: float) -> list[Point]:
+    return [points[i] for i in simplify_indices(points, tolerance_deg)]
+
+
+def simplify_indices(points: list[Point], tolerance_deg: float) -> list[int]:
     """
     Ramer–Douglas–Peucker simplification (iterative, so long routes can't
     hit Python's recursion limit). Keeps the shape while dropping points that
     deviate less than `tolerance_deg` from the line, which shrinks the payload
-    sent to the browser by 10–50x.
+    sent to the browser by 10–50x. Returns the indices of the kept points.
     """
     if len(points) < 3:
-        return list(points)
+        return list(range(len(points)))
     keep = [False] * len(points)
     keep[0] = keep[-1] = True
     stack = [(0, len(points) - 1)]
@@ -76,7 +80,7 @@ def simplify(points: list[Point], tolerance_deg: float) -> list[Point]:
             keep[index] = True
             stack.append((start, index))
             stack.append((index, end))
-    return [p for p, k in zip(points, keep) if k]
+    return [i for i, k in enumerate(keep) if k]
 
 
 def _perpendicular_distance(p: Point, a: Point, b: Point) -> float:

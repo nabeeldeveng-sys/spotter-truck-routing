@@ -131,3 +131,32 @@ def test_hos_pushes_checkpoint_etas_later():
     with_hos = sampling.build_checkpoints(pts, profile, 650, DEPART, 50, stops)
     assert with_hos[-1].eta - plain[-1].eta == timedelta(hours=10, minutes=30)
     assert with_hos[1].eta == plain[1].eta  # mile 50, before any stop
+
+
+# --- heatmap grid ---------------------------------------------------------------
+
+from planner.domain import heatmap  # noqa: E402
+
+
+@pytest.mark.parametrize("miles", [50, 250, 1000, 2000])
+def test_heatmap_grid_stays_within_weather_budget(miles):
+    grid = heatmap.build_grid([straight_route(miles)])
+    assert 0 < len(grid.cells) <= heatmap.MAX_CELLS
+
+
+def test_heatmap_grid_covers_the_route():
+    pts = straight_route(500)
+    grid = heatmap.build_grid([pts])
+    cells = set(grid.cells)
+    for lat, lon in pts[::10]:
+        r = int((lat - grid.south) / grid.lat_step)
+        c = int((lon - grid.west) / grid.lon_step)
+        assert (r, c) in cells
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(0, 0.0), (15, 0.0), (25, 1.0), (30, 1.5), (35, 2.0), (55, 4.0), (90, 4.0)],
+)
+def test_continuous_wind_index(value, expected):
+    assert heatmap.continuous_level(value, heatmap.WIND_EDGES) == pytest.approx(expected)

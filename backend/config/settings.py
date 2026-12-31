@@ -82,3 +82,5 @@ LOGGING = {
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": "INFO"},
 }
+
+OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "")  # optional paid tier

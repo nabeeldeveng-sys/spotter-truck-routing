@@ -76,38 +76,55 @@ def rank(summaries: list[RouteSummary]) -> list[RouteSummary]:
 
 
 def explain(ranked: list[RouteSummary], names: dict[str, str]) -> str:
-    """One sentence on why the top route won, naming the criterion that decided it."""
+    """
+    One or two sentences on why the top route won. If it isn't the fastest
+    route, we lead with the trade-off against the fastest one, since that's the
+    question a driver asks: "why not the quickest way?"
+    """
     if not ranked:
         return ""
     best = ranked[0]
+    a = names[best.route_id]
     if len(ranked) == 1:
-        return f"{names[best.route_id]} is the only route available."
-    runner = ranked[1]
-    a, b = names[best.route_id], names[runner.route_id]
-
+        return f"{a} is the only route available."
     if best.no_travel_mi > 0:
         return (
             f"Every route crosses No Travel conditions. {a} has the least "
             f"({best.no_travel_mi:.0f} mi); consider delaying departure."
         )
 
-    criteria = [
-        ("no_travel_mi", "No Travel miles", 0.05),
-        ("severe_mi", "Severe miles", 0.05),
-        ("high_mi", "High-risk miles", 0.05),
-    ]
-    for attr, label, eps in criteria:
-        diff = getattr(runner, attr) - getattr(best, attr)
-        if diff > eps:
-            return f"{a} has {diff:.0f} fewer {label} than {b}."
+    fastest = min(ranked, key=lambda s: s.duration_s)
+    if fastest.route_id != best.route_id:
+        extra = format_duration(best.duration_s - fastest.duration_s)
+        return f"{_advantage(best, fastest, a)} than the fastest option, {names[fastest.route_id]}, for {extra} more travel time."
 
-    if round(runner.avg_risk, 2) > round(best.avg_risk, 2):
-        return (
-            f"{a} ties {b} on Severe and High miles but has lower average risk "
-            f"({best.avg_risk:.2f} vs {runner.avg_risk:.2f})."
-        )
-
-    minutes = (runner.duration_s - best.duration_s) / 60
-    if minutes >= 1:
-        return f"Weather risk is equal, so {a} wins on time: {minutes:.0f} min faster than {b}."
+    runner = ranked[1]
+    b = names[runner.route_id]
+    if _risk_key(runner) > _risk_key(best):
+        return f"{a} is the fastest route and also the safest: {_advantage(best, runner, a, lead=False)} than {b}."
+    gap = runner.duration_s - best.duration_s
+    if gap >= 60:
+        return f"Weather risk is equal, so {a} wins on time: {format_duration(gap)} faster than {b}."
     return f"{a} and {b} are effectively equal on risk and time."
+
+
+def _risk_key(s: RouteSummary) -> tuple:
+    return s.sort_key()[:4]
+
+
+def _advantage(best: RouteSummary, other: RouteSummary, name: str, lead: bool = True) -> str:
+    """Name the first criterion where `best` beats `other`, e.g. 'Route B has 18 fewer Severe miles'."""
+    prefix = f"{name} has " if lead else "it has "
+    for attr, label in (("no_travel_mi", "No Travel miles"), ("severe_mi", "Severe miles"), ("high_mi", "High-risk miles")):
+        diff = round(getattr(other, attr), 1) - round(getattr(best, attr), 1)
+        if diff > 0:
+            return f"{prefix}{diff:.0f} fewer {label}"
+    return f"{prefix}lower average risk ({best.avg_risk:.2f} vs {other.avg_risk:.2f})"
+
+
+def format_duration(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    h, m = divmod(minutes, 60)
+    return f"{h} h {m} min" if m else f"{h} h"

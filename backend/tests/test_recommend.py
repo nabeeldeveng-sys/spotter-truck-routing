@@ -27,7 +27,9 @@ def ids(ranked):
 def test_fewest_severe_miles_wins_over_faster_route():
     ranked = rank([route("a", severe=20, hours=8), route("b", severe=5, hours=12)])
     assert ids(ranked) == ["b", "a"]
-    assert explain(ranked, NAMES) == "Route B has 15 fewer Severe miles than Route A."
+    assert explain(ranked, NAMES) == (
+        "Route B has 15 fewer Severe miles than the fastest option, Route A, for 4 h more travel time."
+    )
 
 
 def test_high_miles_break_severe_tie():
@@ -44,7 +46,7 @@ def test_severe_outranks_high():
 def test_average_risk_breaks_mileage_tie():
     ranked = rank([route("a", avg=0.9), route("b", avg=0.4)])
     assert ids(ranked) == ["b", "a"]
-    assert "lower average risk" in explain(ranked, NAMES)
+    assert explain(ranked, NAMES) == "Route B is the fastest route and also the safest: it has lower average risk (0.40 vs 0.90) than Route A."
 
 
 def test_travel_time_is_last_tiebreaker():
@@ -75,3 +77,12 @@ def test_summarize_distance_weighted_average():
     assert s.severe_mi == 25 and s.high_mi == 25 and s.low_mi == 50
     assert s.avg_risk == (0 * 50 + 2 * 25 + 3 * 25) / 100
     assert s.max_level == R.SEVERE
+
+
+def test_explains_trade_off_against_fastest_route_not_runner_up():
+    # A is fastest but stormy; B and C are calm, B slightly quicker than C.
+    ranked = rank([route("a", severe=18, hours=9), route("b", hours=9.5), route("c", hours=9.6)])
+    assert ids(ranked) == ["b", "c", "a"]
+    assert explain(ranked, NAMES) == (
+        "Route B has 18 fewer Severe miles than the fastest option, Route A, for 30 min more travel time."
+    )

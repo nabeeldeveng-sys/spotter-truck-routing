@@ -1,0 +1,144 @@
+import base64
+from datetime import datetime, timedelta, timezone
+
+import pytest
+import respx
+from django.core.cache import cache
+from django.test import Client
+
+from tests import fakes
+
+@pytest.fixture(autouse=True)
+def clear_cache():
+    cache.clear()
+
+
+def plan_body(**overrides):
+    body = {
+        "origin": {"lat": fakes.ORIGIN[0], "lon": fakes.ORIGIN[1], "label": "Dallas"},
+        "destination": {"lat": fakes.DEST[0], "lon": fakes.DEST[1], "label": "Houston"},
+        "depart_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+        "load_lb": 35_000,
+        "interval_mi": 25,
+    }
+    body.update(overrides)
+    return body
+
+
+def post(url, body):
+    return Client().post(url, body, content_type="application/json")
+
+
+@respx.mock
+def test_plan_fills_up_to_three_routes_with_detours():
+    respx.route(host="api.tomtom.com").mock(side_effect=fakes.tomtom_handler([fakes.line(fakes.ORIGIN, fakes.DEST)]))
+    respx.route(host="api.open-meteo.com").mock(side_effect=fakes.openmeteo_handler())
+
+    response = post("/api/plan", plan_body())
+    assert response.status_code == 200, response.content
+    data = response.json()
+
+    assert [r["name"] for r in data["routes"]] == ["Route A", "Route B", "Route C"]
+    assert data["fewer_routes_than_requested"] is False
+    fastest = data["routes"][0]
+    assert fastest["duration_s"] <= data["routes"][1]["duration_s"]
+
+    # Checkpoints every 25 miles, ETAs increasing, all calm -> Low.
+    cps = fastest["checkpoints"]
+    assert cps[0]["mile"] == 0 and cps[1]["mile"] == 25
+    assert [c["eta"] for c in cps] == sorted(c["eta"] for c in cps)
+    assert {c["level"] for c in cps} == {"Low"}
+    # With equal (zero) risk, the fastest route wins.
+    assert data["recommended_route_id"] == "a"
+    assert "faster" in data["recommendation_reason"]
+
+
+@respx.mock
+def test_storm_on_fast_route_makes_detour_recommended():
+    respx.route(host="api.tomtom.com").mock(side_effect=fakes.tomtom_handler([fakes.line(fakes.ORIGIN, fakes.DEST)]))
+
+    # Severe gusts in a narrow band along the straight line (the fast route),
+    # calm on the bowed detours.
+    def weather(lat, lon, ts):
+        t = (lat - fakes.ORIGIN[0]) / (fakes.DEST[0] - fakes.ORIGIN[0])
+        straight_lon = fakes.ORIGIN[1] + (fakes.DEST[1] - fakes.ORIGIN[1]) * t
+        on_straight_route = abs(lon - straight_lon) < 0.12 and 0.3 < t < 0.7
+        return (30.0, 48.0, 0.0, 0.0) if on_straight_route else (5.0, 10.0, 0.0, 0.0)
+
+    respx.route(host="api.open-meteo.com").mock(side_effect=fakes.openmeteo_handler(weather))
+
+    data = post("/api/plan", plan_body(load_lb=20_000)).json()
+    routes = {r["id"]: r for r in data["routes"]}
+    assert routes["a"]["summary"]["severe_mi"] > 0
+    assert data["recommended_route_id"] != "a"
+    assert "fewer Severe miles" in data["recommendation_reason"]
+
+
+@respx.mock
+def test_heavy_load_turns_severe_gusts_into_no_travel():
+    respx.route(host="api.tomtom.com").mock(side_effect=fakes.tomtom_handler([fakes.line(fakes.ORIGIN, fakes.DEST)]))
+    respx.route(host="api.open-meteo.com").mock(side_effect=fakes.openmeteo_handler(lambda *_: (30.0, 47.0, 0.0, 0.0)))
+
+    data = post("/api/plan", plan_body(load_lb=35_000)).json()
+    assert data["all_routes_blocked"] is True
+    assert {c["level"] for r in data["routes"] for c in r["checkpoints"]} == {"No Travel"}
+    assert "load rule" in data["routes"][0]["checkpoints"][0]["reasons"][0]
+
+
+@respx.mock
+def test_hos_adds_rest_stops_on_long_trip():
+    far = (34.05, -118.24)  # Los Angeles, ~1,240 mi straight line
+    route = fakes.line(fakes.ORIGIN, far, n=400)
+    respx.route(host="api.tomtom.com").mock(side_effect=lambda req: fakes.httpx.Response(200, json={"routes": [fakes.tomtom_route(route)]}))
+    respx.route(host="api.open-meteo.com").mock(side_effect=fakes.openmeteo_handler())
+
+    body = plan_body(destination={"lat": far[0], "lon": far[1]}, include_hos=True, interval_mi=50)
+    data = post("/api/plan", body).json()
+    r = data["routes"][0]
+    kinds = [s["kind"] for s in r["rest_stops"]]
+    assert kinds[:2] == ["break", "rest"]
+    assert r["duration_s"] > r["drive_time_s"] + 10 * 3600
+    assert r["path_elapsed_s"] == sorted(r["path_elapsed_s"])
+
+
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"depart_at": "2020-01-01T00:00:00Z"}, "past"),
+        ({"depart_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()}, "within 7 days"),
+        ({"interval_mi": 15}, "valid choice"),
+        ({"load_lb": -5}, "greater than or equal"),
+        ({"destination": {"lat": fakes.ORIGIN[0], "lon": fakes.ORIGIN[1]}}, "same place"),
+    ],
+)
+def test_plan_validation(overrides, message):
+    response = post("/api/plan", plan_body(**overrides))
+    assert response.status_code == 400
+    assert message in response.content.decode()
+
+
+@respx.mock
+def test_weather_rate_limit_returns_503():
+    respx.route(host="api.tomtom.com").mock(side_effect=fakes.tomtom_handler([fakes.line(fakes.ORIGIN, fakes.DEST)]))
+    respx.route(host="api.open-meteo.com").mock(return_value=fakes.httpx.Response(429))
+    response = post("/api/plan", plan_body())
+    assert response.status_code == 503
+    assert "rate limit" in response.json()["error"]
+
+
+@respx.mock
+def test_heatmap_payload_shape():
+    respx.route(host="api.open-meteo.com").mock(side_effect=fakes.openmeteo_handler(lambda *_: (20.0, 40.0, 0.3, 0.0)))
+    path = [[lon, lat] for lat, lon in fakes.line(fakes.ORIGIN, fakes.DEST)]
+    response = post(
+        "/api/heatmap",
+        {"paths": [path], "depart_at": datetime.now(timezone.utc).isoformat(), "load_lb": 20_000},
+    )
+    assert response.status_code == 200, response.content
+    data = response.json()
+    assert len(data["frames"]) == 49
+    composite = base64.b64decode(data["data"]["composite"])
+    assert len(composite) == 49 * len(data["cells"])
+    # 40 mph gusts -> continuous index 2.5 -> byte round(2.5 / (4/255)) = 159
+    assert set(composite) == {159}
+    assert set(base64.b64decode(data["data"]["gust"])) == {40}
