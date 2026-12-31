@@ -24,6 +24,11 @@ export default function RecommendationCard({ plan }: { plan: PlanResponse }) {
         </p>
       )}
       <p className="mt-1 text-sm leading-snug opacity-90">{plan.recommendation_reason}</p>
+      {plan.interval_note && (
+        <p className="mt-2 flex items-start gap-1.5 text-xs opacity-75">
+          <Info size={12} className="mt-0.5 shrink-0" /> {plan.interval_note}
+        </p>
+      )}
       {plan.fewer_routes_than_requested && (
         <p className="mt-2 flex items-center gap-1.5 text-xs opacity-75">
           <Info size={12} /> Only {plan.routes.length} distinct route{plan.routes.length > 1 ? 's' : ''} exist between these places.

@@ -101,6 +101,31 @@ def test_hos_adds_rest_stops_on_long_trip():
     assert r["path_elapsed_s"] == sorted(r["path_elapsed_s"])
 
 
+@respx.mock
+def test_long_trip_widens_checkpoint_spacing_to_fit_weather_budget(monkeypatch):
+    # Shrink the budget so Dallas→Houston (3 routes, ~75 cells at 10 mi) is "too long".
+    monkeypatch.setattr("planner.services.WEATHER_POINT_BUDGET", 60)
+    respx.route(host="api.tomtom.com").mock(side_effect=fakes.tomtom_handler([fakes.line(fakes.ORIGIN, fakes.DEST)]))
+    respx.route(host="api.open-meteo.com").mock(side_effect=fakes.openmeteo_handler())
+
+    data = post("/api/plan", plan_body(interval_mi=10)).json()
+    assert data["requested_interval_mi"] == 10
+    assert data["interval_mi"] == 25
+    assert "every 25 mi instead of 10 mi" in data["interval_note"]
+    gaps = [b["mile"] - a["mile"] for a, b in zip(data["routes"][0]["checkpoints"], data["routes"][0]["checkpoints"][1:])]
+    assert max(gaps) > 20
+
+
+@respx.mock
+def test_normal_trip_keeps_requested_spacing():
+    respx.route(host="api.tomtom.com").mock(side_effect=fakes.tomtom_handler([fakes.line(fakes.ORIGIN, fakes.DEST)]))
+    respx.route(host="api.open-meteo.com").mock(side_effect=fakes.openmeteo_handler())
+
+    data = post("/api/plan", plan_body(interval_mi=10)).json()
+    assert data["interval_mi"] == 10
+    assert data["interval_note"] is None
+
+
 @pytest.mark.parametrize(
     "overrides, message",
     [

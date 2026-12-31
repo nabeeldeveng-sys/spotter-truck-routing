@@ -78,6 +78,9 @@ export interface PlanResponse {
   depart_at: string
   load_lb: number
   interval_mi: Interval
+  requested_interval_mi: Interval
+  /** Set when a long trip needed wider checkpoint spacing than requested. */
+  interval_note: string | null
   include_hos: boolean
   routes: Route[]
   recommended_route_id: string

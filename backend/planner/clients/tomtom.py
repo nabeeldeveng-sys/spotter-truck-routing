@@ -103,7 +103,7 @@ def calculate_routes(
     if response.status_code == 400:
         detail = _error_detail(response)
         log.info("tomtom 400: %s", detail)
-        raise RoutingError(f"No truck route found between these places. {detail}".strip(), status=422)
+        raise RoutingError(_no_route_message(detail), status=422)
     if response.status_code == 429:
         raise RoutingError("Routing rate limit reached. Please try again shortly.", status=503)
     if response.status_code != 200:
@@ -154,6 +154,18 @@ def _time_profile(route: dict, n_points: int, total_s: float) -> list[tuple[int,
     return profile
 
 
+def _no_route_message(detail: str) -> str:
+    """Turn TomTom's technical "no route" reasons into plain advice for the user."""
+    if "MAP_MATCHING_FAILURE" in detail:
+        which = "destination" if detail.split("MAP_MATCHING_FAILURE:", 1)[-1].strip().lower().startswith("destination") else "origin"
+        return f"The {which} isn't near any road a truck can reach. Pick a point on or next to a road."
+    if "ProductId" in detail:
+        # TomTom splits the world into map regions and can't route between some
+        # of them: across oceans, or between continents such as Europe and Asia.
+        return "No truck route found: these places are in map regions that can't be connected by road (for example across an ocean, or between continents)."
+    return "No truck route found between these places. No road connects them (for example an island, or a gap such as the Darién Gap), or every road is closed to trucks."
+
+
 def _error_detail(response: httpx.Response) -> str:
     try:
         return response.json().get("detailedError", {}).get("message", "") or ""
@@ -162,7 +174,7 @@ def _error_detail(response: httpx.Response) -> str:
 
 
 def search_places(query: str, limit: int = 6) -> list[dict]:
-    """Typeahead place search, restricted to North America. Cached for an hour."""
+    """Worldwide typeahead place search, labels in English. Cached for an hour."""
     query = query.strip()
     cache_key = f"tt-search:{query.lower()}"
     if (hit := cache.get(cache_key)) is not None:
@@ -172,8 +184,8 @@ def search_places(query: str, limit: int = 6) -> list[dict]:
         "key": _key(),
         "typeahead": "true",
         "limit": limit,
-        "countrySet": "US,CA",
         "idxSet": "Geo,Addr,PAD,POI",
+        "language": "en-US",
     }
     try:
         response = httpx.get(f"{BASE}/search/2/search/{quote(query, safe='')}.json", params=params, timeout=10)
@@ -186,11 +198,12 @@ def search_places(query: str, limit: int = 6) -> list[dict]:
     results = []
     for r in response.json().get("results", []):
         address = r.get("address", {})
-        label = r.get("poi", {}).get("name")
-        freeform = address.get("freeformAddress", "")
+        name = r.get("poi", {}).get("name")
+        parts = [name, address.get("freeformAddress"), address.get("country")]
         results.append(
             {
-                "label": f"{label}, {freeform}" if label else freeform,
+                # e.g. "Dallas, TX, United States" vs "Dallas, Melbourne, VIC, Australia"
+                "label": ", ".join(p for p in parts if p),
                 "lat": r["position"]["lat"],
                 "lon": r["position"]["lon"],
                 "type": r.get("type", ""),
@@ -209,7 +222,7 @@ def reverse_geocode(lat: float, lon: float) -> str:
     try:
         response = httpx.get(
             f"{BASE}/search/2/reverseGeocode/{lat:.6f},{lon:.6f}.json",
-            params={"key": _key(), "radius": 10_000},
+            params={"key": _key(), "radius": 10_000, "language": "en-US"},
             timeout=10,
         )
     except httpx.HTTPError:
@@ -218,6 +231,8 @@ def reverse_geocode(lat: float, lon: float) -> str:
         log.warning("tomtom reverse %s: %s", response.status_code, response.text[:300])
         return fallback
     addresses = response.json().get("addresses", [])
-    label = (addresses[0].get("address", {}).get("freeformAddress") if addresses else "") or fallback
+    address = addresses[0].get("address", {}) if addresses else {}
+    parts = [address.get("freeformAddress"), address.get("country")]
+    label = ", ".join(p for p in parts if p) or fallback
     cache.set(cache_key, label, 60 * 60)
     return label

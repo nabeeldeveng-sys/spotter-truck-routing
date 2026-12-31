@@ -24,6 +24,11 @@ DISPLAY_TOLERANCE_DEG = 0.0005  # ~50 m; keeps the map smooth and payloads small
 METERS_PER_MILE = 1609.344
 ROUTE_NAMES = ["Route A", "Route B", "Route C"]
 
+# Open-Meteo's free tier allows 600 locations a minute. A plan's checkpoints and
+# the heatmap request that follows it (at most heatmap.MAX_CELLS) have to fit in
+# that together, with a little margin for a retry.
+WEATHER_POINT_BUDGET = 600 - heatmap.MAX_CELLS - 30
+
 
 @dataclass(frozen=True)
 class TripRequest:
@@ -40,7 +45,14 @@ def plan_trip(req: TripRequest) -> dict:
     # Name routes by travel time so "Route A" is always the fastest.
     raw_routes.sort(key=lambda r: r.travel_time_s)
 
-    prepared = [_prepare_route(raw, req) for raw in raw_routes]
+    prepared, interval_mi = _prepare_within_weather_budget(raw_routes, req)
+    interval_note = None
+    if interval_mi != req.interval_mi:
+        longest = max(p["distance_mi"] for p in prepared)
+        interval_note = (
+            f"This is a long trip ({longest:,.0f} mi), so checkpoints are every {interval_mi} mi "
+            f"instead of {req.interval_mi} mi, to stay within the free weather service's limits."
+        )
 
     all_points = [(c.lat, c.lon) for p in prepared for c in p["checkpoints"]]
     last_eta = max(c.eta for p in prepared for c in p["checkpoints"])
@@ -101,7 +113,9 @@ def plan_trip(req: TripRequest) -> dict:
     return {
         "depart_at": req.depart_at.isoformat(),
         "load_lb": req.load_lb,
-        "interval_mi": req.interval_mi,
+        "interval_mi": interval_mi,
+        "requested_interval_mi": req.interval_mi,
+        "interval_note": interval_note,
         "include_hos": req.include_hos,
         "routes": routes_json,
         "recommended_route_id": best.route_id,
@@ -139,11 +153,27 @@ def _three_distinct_routes(req: TripRequest) -> list[tomtom.RawRoute]:
     return found[:ROUTES_WANTED]
 
 
-def _prepare_route(raw: tomtom.RawRoute, req: TripRequest) -> dict:
+def _prepare_within_weather_budget(raw_routes: list[tomtom.RawRoute], req: TripRequest) -> tuple[list[dict], int]:
+    """
+    Checkpoints at the requested spacing, unless that needs more weather lookups
+    than the free tier allows; then the next wider allowed spacing (10 → 25 → 50 mi).
+    Without this a very long trip would fail every time with a rate-limit error.
+    """
+    wider = [i for i in sampling.ALLOWED_INTERVALS_MI if i >= req.interval_mi]
+    for interval_mi in wider:
+        prepared = [_prepare_route(raw, req, interval_mi) for raw in raw_routes]
+        cells = {openmeteo.snap(c.lat, c.lon) for p in prepared for c in p["checkpoints"]}
+        if len(cells) <= WEATHER_POINT_BUDGET:
+            break
+        log.info("%d weather cells at %d mi spacing exceeds budget; widening", len(cells), interval_mi)
+    return prepared, interval_mi
+
+
+def _prepare_route(raw: tomtom.RawRoute, req: TripRequest, interval_mi: int) -> dict:
     distance_mi = raw.length_m / METERS_PER_MILE
     stops = hos.plan_rest_stops(raw.travel_time_s) if req.include_hos else []
     checkpoints = sampling.build_checkpoints(
-        raw.points, raw.time_profile, distance_mi, req.depart_at, req.interval_mi, stops
+        raw.points, raw.time_profile, distance_mi, req.depart_at, interval_mi, stops
     )
 
     # Display path with an elapsed-time value per vertex, so the browser can
