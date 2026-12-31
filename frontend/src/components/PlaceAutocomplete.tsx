@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { MapPin } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { searchPlaces } from '../api'
 import type { Place } from '../types'
@@ -28,7 +29,7 @@ export default function PlaceAutocomplete({ label, placeholder, value, onChange,
   const [active, setActive] = useState(0)
   const query = useDebounced(text.trim(), 250)
 
-  // Show the new label when the parent sets a place (e.g. the swap button).
+  // Show the new label when the parent sets a place (swap, map pick, example trip).
   // A null value means "user is typing", so the text is left alone.
   useEffect(() => {
     if (value) setText(value.label)
@@ -66,18 +67,19 @@ export default function PlaceAutocomplete({ label, placeholder, value, onChange,
 
   return (
     <div className="relative">
-      <label htmlFor={id} className="mb-1 block text-xs font-medium text-slate-600">
+      <label htmlFor={id} className="sr-only">
         {label}
       </label>
-      <div className="relative">
       <input
         id={id}
         role="combobox"
-        aria-expanded={open && results.length > 0}
+        aria-expanded={searching && results.length > 0}
         aria-controls={`${id}-list`}
         autoComplete="off"
-        className="w-full rounded-md border border-slate-300 py-2 pr-10 pl-3 text-sm shadow-sm focus:border-sky-500 focus:ring-2 focus:ring-sky-200 focus:outline-none"
-        placeholder={placeholder}
+        className={`w-full rounded-lg border bg-slate-50 py-2.5 pr-10 pl-3 text-sm text-slate-900 transition placeholder:text-slate-400 focus:bg-white focus:ring-2 focus:outline-none ${
+          picking ? 'border-brand-600 ring-2 ring-blue-200' : 'border-slate-200 focus:border-brand-600 focus:ring-blue-100'
+        }`}
+        placeholder={picking ? 'Click the map…' : placeholder}
         value={text}
         onChange={(e) => {
           setText(e.target.value)
@@ -94,16 +96,17 @@ export default function PlaceAutocomplete({ label, placeholder, value, onChange,
         onClick={onPickOnMap}
         aria-pressed={picking}
         title={picking ? 'Cancel picking on the map' : `Pick ${label.toLowerCase()} on the map`}
-        className={`absolute inset-y-1 right-1 rounded px-2 text-sm ${picking ? 'bg-sky-600 text-white' : 'text-slate-500 hover:bg-slate-100'}`}
+        className={`absolute inset-y-1.5 right-1.5 flex w-7 items-center justify-center rounded-md transition ${
+          picking ? 'bg-brand-600 text-white' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-700'
+        }`}
       >
-        📍
+        <MapPin size={15} />
       </button>
-      </div>
       {searching && (
         <ul
           id={`${id}-list`}
           role="listbox"
-          className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-md border border-slate-200 bg-white text-sm shadow-lg"
+          className="absolute z-30 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-slate-200 bg-white py-1 text-sm shadow-panel"
         >
           {error && <li className="px-3 py-2 text-red-600">{(error as Error).message}</li>}
           {!error && results.length === 0 && (
@@ -114,12 +117,13 @@ export default function PlaceAutocomplete({ label, placeholder, value, onChange,
               key={`${place.lat},${place.lon},${i}`}
               role="option"
               aria-selected={i === active}
-              className={`cursor-pointer px-3 py-2 ${i === active ? 'bg-sky-50 text-sky-900' : 'text-slate-700'}`}
+              className={`flex cursor-pointer items-center gap-2 px-3 py-2 ${i === active ? 'bg-blue-50 text-slate-900' : 'text-slate-700'}`}
               onMouseDown={(e) => e.preventDefault()}
               onMouseEnter={() => setActive(i)}
               onClick={() => choose(place)}
             >
-              {place.label}
+              <MapPin size={14} className="shrink-0 text-slate-400" />
+              <span className="truncate">{place.label}</span>
             </li>
           ))}
         </ul>

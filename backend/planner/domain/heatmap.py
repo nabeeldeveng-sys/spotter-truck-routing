@@ -81,8 +81,10 @@ def _grid_for(paths: list[list[geo.Point]], buffer_mi: float, cell_mi: float) ->
 
     lat_step = cell_mi / MILES_PER_DEG_LAT
     lon_step = cell_mi / miles_per_deg_lon
-    pad_lat = buffer_mi / MILES_PER_DEG_LAT
-    pad_lon = buffer_mi / miles_per_deg_lon
+    # One extra empty cell beyond the buffer, so the image fades out at its
+    # edges instead of ending in a hard line.
+    pad_lat = (buffer_mi + cell_mi) / MILES_PER_DEG_LAT
+    pad_lon = (buffer_mi + cell_mi) / miles_per_deg_lon
     # Align the grid origin to whole steps so repeat requests reuse cached cells.
     south = math.floor((min(lats) - pad_lat) / lat_step) * lat_step
     west = math.floor((min(lons) - pad_lon) / lon_step) * lon_step

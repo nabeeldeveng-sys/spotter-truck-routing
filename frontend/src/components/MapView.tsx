@@ -1,5 +1,5 @@
 import type { PickingInfo } from '@deck.gl/core'
-import { BitmapLayer, PathLayer, ScatterplotLayer } from '@deck.gl/layers'
+import { BitmapLayer, PathLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers'
 import { MapLibreOverlay, type MapLibreOverlayProps } from '@deck.gl/maplibre'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import maplibre from '../lib/maplibreSetup'
@@ -9,6 +9,8 @@ import { FORECAST_HOURS, useForecastHour } from '../lib/forecastClock'
 import { formatTime } from '../lib/format'
 import { weatherAtPixel, type DecodedHeatmap } from '../lib/heatmapRaster'
 import { RISK_RGB } from '../lib/risk'
+import { routeRgb } from '../lib/routeColors'
+import { routeLabels, type RouteLabel } from '../lib/routeLabels'
 import { truckPositionAt } from '../lib/timeline'
 import type { Checkpoint, Place, PlanResponse, RestStop, Route } from '../types'
 import type { PointField } from './TripForm'
@@ -16,8 +18,6 @@ import type { PointField } from './TripForm'
 const MAP_STYLE = 'https://tiles.openfreemap.org/styles/positron'
 const INITIAL_VIEW = { longitude: -97, latitude: 38.5, zoom: 3.6 }
 
-const SELECTED_COLOR: [number, number, number] = [3, 105, 161]
-const OTHER_COLOR: [number, number, number, number] = [100, 116, 139, 170]
 
 interface Props {
   plan: PlanResponse | null
@@ -31,6 +31,8 @@ interface Props {
   destination: Place | null
   pickMode: PointField | null
   onMapPick: (field: PointField, lat: number, lon: number) => void
+  /** Space covered by floating panels, so fitted routes aren't hidden behind them. */
+  padding: { top: number; bottom: number; left: number; right: number }
 }
 
 /** Bridges deck.gl into the MapLibre map (deck.gl 10 needs MapLibreOverlay for MapLibre). */
@@ -52,6 +54,7 @@ function MapView({
   destination,
   pickMode,
   onMapPick,
+  padding,
 }: Props) {
   const mapRef = useRef<MapRef>(null)
   const [menu, setMenu] = useState<{ lat: number; lon: number } | null>(null)
@@ -78,8 +81,9 @@ function MapView({
         [w, s],
         [e, n],
       ],
-      { padding: { top: 60, bottom: 190, left: 60, right: 60 }, duration: 900 },
+      { padding, duration: 900 },
     )
+    // Refit only when a new plan arrives, not when the window resizes.
   }, [plan])
 
   useEffect(() => {
@@ -88,22 +92,34 @@ function MapView({
 
   // Layers that only change when the plan or selection changes. Reusing the same
   // instances lets deck.gl skip them entirely while the slider moves.
+  const labels = useMemo(() => (plan ? routeLabels(plan.routes) : []), [plan])
+
   const staticLayers = useMemo(() => {
     if (!plan) return []
     const others = plan.routes.filter((r) => r.id !== selectedId)
     return [
       new PathLayer<Route>({
+        id: 'routes-other-casing',
+        data: others,
+        getPath: (r) => r.path,
+        getColor: [255, 255, 255, 220],
+        getWidth: 7,
+        widthUnits: 'pixels',
+        capRounded: true,
+        jointRounded: true,
+      }),
+      new PathLayer<Route>({
         id: 'routes-other',
         data: others,
         getPath: (r) => r.path,
-        getColor: OTHER_COLOR,
-        getWidth: 5,
+        getColor: (r) => [...routeRgb(r.id), 210],
+        getWidth: 4,
         widthUnits: 'pixels',
         capRounded: true,
         jointRounded: true,
         pickable: true,
         autoHighlight: true,
-        highlightColor: [14, 116, 144, 220],
+        highlightColor: [255, 255, 255, 90],
         onClick: ({ object }) => object && onSelectRoute(object.id),
       }),
       new PathLayer<Route>({
@@ -111,7 +127,7 @@ function MapView({
         data: selected ? [selected] : [],
         getPath: (r) => r.path,
         getColor: [255, 255, 255],
-        getWidth: 9,
+        getWidth: 10,
         widthUnits: 'pixels',
         capRounded: true,
         jointRounded: true,
@@ -120,8 +136,8 @@ function MapView({
         id: 'route-selected',
         data: selected ? [selected] : [],
         getPath: (r) => r.path,
-        getColor: SELECTED_COLOR,
-        getWidth: 5,
+        getColor: (r) => routeRgb(r.id),
+        getWidth: 6,
         widthUnits: 'pixels',
         capRounded: true,
         jointRounded: true,
@@ -154,8 +170,27 @@ function MapView({
         autoHighlight: true,
         highlightColor: [255, 255, 255, 120],
       }),
+      new TextLayer<RouteLabel>({
+        id: 'route-labels',
+        data: labels,
+        getPosition: (l) => l.position,
+        getText: (l) => l.text,
+        getSize: (l) => (l.id === selectedId ? 15 : 13),
+        getColor: [255, 255, 255],
+        fontFamily: 'Inter, system-ui, sans-serif',
+        fontWeight: 700,
+        background: true,
+        getBackgroundColor: (l) => routeRgb(l.id),
+        backgroundPadding: [7, 3],
+        backgroundBorderRadius: 6,
+        getBorderColor: [255, 255, 255],
+        getBorderWidth: 2,
+        pickable: true,
+        onClick: ({ object }) => object && onSelectRoute(object.id),
+        updateTriggers: { getSize: selectedId },
+      }),
     ]
-  }, [plan, selected, selectedId, onSelectRoute])
+  }, [plan, labels, selected, selectedId, onSelectRoute])
 
   // Origin/destination pins come from the form, so they show before a plan exists.
   const endpointLayer = useMemo(() => {
@@ -239,6 +274,9 @@ function MapView({
     }
     if (layer.id === 'routes-other' && object) {
       return { html: `${(object as Route).name} · click to select`, style: tooltipStyle }
+    }
+    if (layer.id === 'route-labels' && object && (object as RouteLabel).id !== selectedId) {
+      return { html: `Route ${(object as RouteLabel).text} · click to select`, style: tooltipStyle }
     }
     const bitmap = (info as PickingInfo & { bitmap?: { pixel: [number, number] } | null }).bitmap
     if (layer.id === 'heatmap-base' && bitmap && heatmap) {

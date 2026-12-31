@@ -1,169 +1,211 @@
-import { useState } from 'react'
+import { ArrowUpDown, Calendar, CircleDot, LoaderCircle, MapPin, Route as RouteIcon, Weight } from 'lucide-react'
+import { MAX_DAYS_AHEAD, MAX_LOAD_LB, nextHourLocal, nowLocal, type TripFormState } from '../lib/useTripForm'
 import { toLocalInputValue } from '../lib/format'
-import type { Interval, Place, PlanRequest } from '../types'
+import type { Interval } from '../types'
 import PlaceAutocomplete from './PlaceAutocomplete'
 
 export type PointField = 'origin' | 'destination'
 
 interface Props {
+  form: TripFormState
+  update: (patch: Partial<TripFormState>) => void
+  onSubmit: () => void
   loading: boolean
-  onSubmit: (request: PlanRequest) => void
-  origin: Place | null
-  destination: Place | null
-  onOriginChange: (place: Place | null) => void
-  onDestinationChange: (place: Place | null) => void
+  error: string | null
   pickMode: PointField | null
   onPickModeChange: (field: PointField | null) => void
 }
 
 const INTERVALS: Interval[] = [10, 25, 50]
-const MAX_DAYS_AHEAD = 7
+const LOAD_PRESETS = [
+  { label: 'Empty', lb: 0 },
+  { label: '20k', lb: 20_000 },
+  { label: '35k', lb: 35_000 },
+  { label: '45k', lb: 45_000 },
+]
 
-function defaultDeparture(): string {
-  const d = new Date(Date.now() + 60 * 60 * 1000)
-  d.setMinutes(0, 0, 0)
+function tomorrowAt6(): string {
+  const d = new Date()
+  d.setDate(d.getDate() + 1)
+  d.setHours(6, 0, 0, 0)
   return toLocalInputValue(d)
 }
 
-export default function TripForm({
-  loading,
-  onSubmit,
-  origin,
-  destination,
-  onOriginChange,
-  onDestinationChange,
-  pickMode,
-  onPickModeChange,
-}: Props) {
-  const [departAt, setDepartAt] = useState(defaultDeparture)
-  const [load, setLoad] = useState('35000')
-  const [intervalMi, setIntervalMi] = useState<Interval>(25)
-  const [includeHos, setIncludeHos] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault()
-    const loadLb = Number(load)
-    if (!origin || !destination) return setError('Choose an origin and a destination: type and pick a suggestion, or click 📍 / right-click the map.')
-    if (!departAt) return setError('Choose a departure time.')
-    if (!Number.isFinite(loadLb) || loadLb < 0 || loadLb > 80000) return setError('Load must be between 0 and 80,000 lb.')
-    setError(null)
-    onSubmit({
-      origin,
-      destination,
-      depart_at: new Date(departAt).toISOString(),
-      load_lb: loadLb,
-      interval_mi: intervalMi,
-      include_hos: includeHos,
-    })
-  }
-
-  const swap = () => {
-    onOriginChange(destination)
-    onDestinationChange(origin)
-  }
+export default function TripForm({ form, update, onSubmit, loading, error, pickMode, onPickModeChange }: Props) {
   const togglePick = (field: PointField) => onPickModeChange(pickMode === field ? null : field)
-
+  const swap = () => update({ origin: form.destination, destination: form.origin })
   const now = new Date()
-  const max = new Date(now.getTime() + MAX_DAYS_AHEAD * 24 * 3600 * 1000)
+  const max = new Date(now.getTime() + MAX_DAYS_AHEAD * 86_400_000)
 
   return (
-    <form onSubmit={submit} className="space-y-3">
-      <PlaceAutocomplete
-        label="Origin"
-        placeholder="e.g. Dallas, TX"
-        value={origin}
-        onChange={onOriginChange}
-        picking={pickMode === 'origin'}
-        onPickOnMap={() => togglePick('origin')}
-      />
-      <div className="-my-1 flex justify-end">
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSubmit()
+      }}
+      className="space-y-4"
+    >
+      {/* Origin → destination, Google Maps style */}
+      <div className="relative flex gap-2.5">
+        <div className="flex flex-col items-center pt-3 pb-3" aria-hidden>
+          <CircleDot size={16} className="text-emerald-600" />
+          <div className="my-1 w-px flex-1 border-l-2 border-dotted border-slate-300" />
+          <MapPin size={16} className="text-ink-900" />
+        </div>
+        <div className="flex-1 space-y-2">
+          <PlaceAutocomplete
+            label="Origin"
+            placeholder="Choose origin"
+            value={form.origin}
+            onChange={(origin) => update({ origin })}
+            picking={pickMode === 'origin'}
+            onPickOnMap={() => togglePick('origin')}
+          />
+          <PlaceAutocomplete
+            label="Destination"
+            placeholder="Choose destination"
+            value={form.destination}
+            onChange={(destination) => update({ destination })}
+            picking={pickMode === 'destination'}
+            onPickOnMap={() => togglePick('destination')}
+          />
+        </div>
         <button
           type="button"
           onClick={swap}
-          disabled={!origin || !destination}
-          className="text-xs text-sky-700 hover:underline disabled:text-slate-400 disabled:no-underline"
+          disabled={!form.origin && !form.destination}
+          title="Swap origin and destination"
+          className="self-center rounded-full p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-30"
         >
-          ⇅ Swap
+          <ArrowUpDown size={16} />
         </button>
       </div>
-      <PlaceAutocomplete
-        label="Destination"
-        placeholder="e.g. Houston, TX"
-        value={destination}
-        onChange={onDestinationChange}
-        picking={pickMode === 'destination'}
-        onPickOnMap={() => togglePick('destination')}
-      />
       {pickMode && (
-        <p className="rounded-md bg-sky-50 px-3 py-2 text-xs text-sky-800">
-          Click the map to set the {pickMode}. Press Esc to cancel. Tip: right-click the map anytime.
+        <p className="-mt-2 rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-900">
+          Click the map to set the <b>{pickMode}</b>. Press Esc to cancel.
         </p>
       )}
 
-      <div className="grid grid-cols-2 gap-3">
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-slate-600">Departure</span>
-          <input
-            type="datetime-local"
-            className="w-full rounded-md border border-slate-300 px-2 py-2 text-sm shadow-sm focus:border-sky-500 focus:outline-none"
-            value={departAt}
-            min={toLocalInputValue(now)}
-            max={toLocalInputValue(max)}
-            onChange={(e) => setDepartAt(e.target.value)}
-          />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-slate-600">Load weight (lb)</span>
+      <div>
+        <FieldLabel icon={<Calendar size={13} />} text="Departure" />
+        <input
+          type="datetime-local"
+          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-brand-600 focus:bg-white focus:ring-2 focus:ring-blue-100 focus:outline-none"
+          value={form.departAt}
+          min={toLocalInputValue(now)}
+          max={toLocalInputValue(max)}
+          onChange={(e) => update({ departAt: e.target.value })}
+        />
+        <div className="mt-1.5 flex gap-1.5">
+          <Chip onClick={() => update({ departAt: nowLocal() })}>Now</Chip>
+          <Chip onClick={() => update({ departAt: nextHourLocal(3) })}>In 3 h</Chip>
+          <Chip onClick={() => update({ departAt: tomorrowAt6() })}>Tomorrow 6 AM</Chip>
+        </div>
+      </div>
+
+      <div>
+        <FieldLabel icon={<Weight size={13} />} text="Load weight" />
+        <div className="relative">
           <input
             type="number"
             inputMode="numeric"
             min={0}
-            max={80000}
+            max={MAX_LOAD_LB}
             step={500}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-sky-500 focus:outline-none"
-            value={load}
-            onChange={(e) => setLoad(e.target.value)}
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-10 pl-3 text-sm tabular-nums focus:border-brand-600 focus:bg-white focus:ring-2 focus:ring-blue-100 focus:outline-none"
+            value={form.load}
+            onChange={(e) => update({ load: e.target.value })}
           />
-        </label>
+          <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-slate-400">lb</span>
+        </div>
+        <div className="mt-1.5 flex gap-1.5">
+          {LOAD_PRESETS.map((p) => (
+            <Chip key={p.label} active={Number(form.load) === p.lb} onClick={() => update({ load: String(p.lb) })}>
+              {p.label}
+            </Chip>
+          ))}
+        </div>
+        <p className="mt-1.5 text-[11px] leading-snug text-slate-500">
+          High-wind rules tighten above 30,000 lb and 40,000 lb.
+        </p>
       </div>
 
-      <fieldset>
-        <legend className="mb-1 text-xs font-medium text-slate-600">Weather checkpoint every</legend>
-        <div className="inline-flex rounded-md border border-slate-300 p-0.5">
+      <div>
+        <FieldLabel text="Weather checkpoint every" />
+        <div className="grid grid-cols-3 rounded-lg bg-slate-100 p-1" role="group">
           {INTERVALS.map((mi) => (
             <button
               key={mi}
               type="button"
-              aria-pressed={intervalMi === mi}
-              onClick={() => setIntervalMi(mi)}
-              className={`rounded px-3 py-1 text-sm ${intervalMi === mi ? 'bg-sky-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+              aria-pressed={form.intervalMi === mi}
+              onClick={() => update({ intervalMi: mi })}
+              className={`rounded-md py-1.5 text-sm font-medium transition ${
+                form.intervalMi === mi ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+              }`}
             >
               {mi} mi
             </button>
           ))}
         </div>
-      </fieldset>
+      </div>
 
-      <label className="flex items-start gap-2 text-sm text-slate-700">
-        <input type="checkbox" className="mt-0.5" checked={includeHos} onChange={(e) => setIncludeHos(e.target.checked)} />
+      <label className="flex cursor-pointer items-start justify-between gap-3">
         <span>
-          Include required rest breaks
-          <span className="block text-xs text-slate-500">
-            US Hours of Service: 30 min after 8 h driving, 10 h rest after 11 h. Shifts later ETAs.
+          <span className="block text-sm font-medium text-slate-800">Include required rest breaks</span>
+          <span className="block text-[11px] leading-snug text-slate-500">
+            US Hours of Service: 30 min after 8 h of driving, 10 h off after 11 h.
           </span>
         </span>
+        <input
+          type="checkbox"
+          role="switch"
+          className="peer sr-only"
+          checked={form.includeHos}
+          onChange={(e) => update({ includeHos: e.target.checked })}
+        />
+        <span
+          aria-hidden
+          className="relative mt-0.5 h-5 w-9 shrink-0 rounded-full bg-slate-300 transition peer-checked:bg-brand-600 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-300 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow after:transition peer-checked:after:translate-x-4"
+        />
       </label>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {error && (
+        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          {error}
+        </p>
+      )}
 
       <button
         type="submit"
         disabled={loading}
-        className="w-full rounded-md bg-sky-700 py-2.5 text-sm font-semibold text-white shadow hover:bg-sky-800 disabled:cursor-wait disabled:opacity-60"
+        className="flex w-full items-center justify-center gap-2 rounded-lg bg-ink-900 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-ink-800 disabled:cursor-wait disabled:opacity-70"
       >
-        {loading ? 'Planning routes…' : 'Plan routes'}
+        {loading ? <LoaderCircle size={16} className="animate-spin" /> : <RouteIcon size={16} />}
+        {loading ? 'Comparing routes…' : 'Compare routes'}
       </button>
     </form>
+  )
+}
+
+function FieldLabel({ text, icon }: { text: string; icon?: React.ReactNode }) {
+  return (
+    <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-600">
+      {icon}
+      {text}
+    </span>
+  )
+}
+
+function Chip({ children, onClick, active }: { children: React.ReactNode; onClick: () => void; active?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+        active ? 'border-ink-900 bg-ink-900 text-white' : 'border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+      }`}
+    >
+      {children}
+    </button>
   )
 }

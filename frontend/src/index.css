@@ -1,8 +1,64 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --color-ink-950: #0b1f2e;
+  --color-ink-900: #0f2a3d;
+  --color-ink-800: #17394f;
+  --color-brand-600: #2563eb;
+  --color-brand-700: #1d4ed8;
+  --shadow-panel: 0 1px 2px rgb(15 42 61 / 0.06), 0 8px 24px -6px rgb(15 42 61 / 0.18);
+}
+
 html,
 body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* Floating panels scroll with a thin, unobtrusive scrollbar. */
+.panel-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(148 163 184 / 0.6) transparent;
+}
+
+/* Forecast slider: thick track, round thumb. */
+input[type="range"].timeline {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  /* The track is drawn by the element behind the input (see ForecastSlider),
+     so the trip window can sit underneath it. */
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].timeline::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: white;
+  border: 3px solid var(--color-brand-600);
+  box-shadow: 0 1px 4px rgb(15 42 61 / 0.3);
+}
+input[type="range"].timeline::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: white;
+  border: 3px solid var(--color-brand-600);
+}
+
+/* MapLibre popup: match our cards. */
+.maplibregl-popup-content {
+  border-radius: 10px !important;
+  padding: 4px !important;
+  box-shadow: var(--shadow-panel) !important;
 }

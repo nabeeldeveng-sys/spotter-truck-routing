@@ -1,6 +1,8 @@
-import { memo } from 'react'
+import { Bed, CircleCheck, Clock, CloudRain, Snowflake, Wind } from 'lucide-react'
+import { memo, useMemo } from 'react'
 import { formatDuration, formatMiles, formatTime } from '../lib/format'
 import { RISK_LEVELS, riskCss } from '../lib/risk'
+import { routeCss } from '../lib/routeColors'
 import type { RiskLabel, Route } from '../types'
 
 interface Props {
@@ -18,73 +20,109 @@ const MILES_KEY: Record<RiskLabel, keyof Route['summary']> = {
   'No Travel': 'no_travel_mi',
 }
 
-function RiskBar({ route }: { route: Route }) {
-  const total = route.distance_mi || 1
-  return (
-    <div className="flex h-2 overflow-hidden rounded-full bg-slate-100" aria-hidden>
-      {RISK_LEVELS.map((level) => {
-        const miles = route.summary[MILES_KEY[level]] as number
-        return miles > 0 ? (
-          <div key={level} style={{ width: `${(miles / total) * 100}%`, background: riskCss(level) }} title={`${level}: ${formatMiles(miles)}`} />
-        ) : null
-      })}
-    </div>
-  )
+/** The worst forecast value met anywhere along the route, at the truck's ETA. */
+function peakWeather(route: Route) {
+  let gust = 0
+  let rain = 0
+  let snow = 0
+  for (const c of route.checkpoints) {
+    if (!c.weather) continue
+    gust = Math.max(gust, c.weather.gust_mph ?? c.weather.wind_mph)
+    rain = Math.max(rain, c.weather.rain_in)
+    snow = Math.max(snow, c.weather.snow_in)
+  }
+  return { gust, rain, snow }
 }
 
 function RouteCard({ route, recommended, selected, onSelect }: Props) {
   const s = route.summary
   const rests = route.rest_stops.length
+  const peak = useMemo(() => peakWeather(route), [route])
+  const levels = RISK_LEVELS.map((level) => ({ level, miles: s[MILES_KEY[level]] as number })).filter((l) => l.miles >= 0.5)
+  const hazardous = s.high_mi + s.severe_mi + s.no_travel_mi >= 0.5
+  const total = route.distance_mi || 1
+
   return (
     <button
       type="button"
       onClick={() => onSelect(route.id)}
       aria-pressed={selected}
-      className={`w-full rounded-lg border p-3 text-left transition ${
-        selected ? 'border-sky-600 bg-sky-50 ring-1 ring-sky-600' : 'border-slate-200 bg-white hover:border-slate-300'
+      className={`group w-full rounded-xl border bg-white p-3.5 text-left transition ${
+        selected ? 'border-transparent shadow-md ring-2' : 'border-slate-200 hover:border-slate-300 hover:shadow-sm'
       }`}
+      style={selected ? ({ '--tw-ring-color': routeCss(route.id) } as React.CSSProperties) : undefined}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-semibold text-slate-800">{route.name}</span>
-        {recommended ? (
-          <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-semibold text-white">Recommended</span>
-        ) : (
-          <span className="text-xs text-slate-500">#{route.rank}</span>
+      <div className="flex items-center gap-2">
+        <span
+          className="flex h-5 w-5 items-center justify-center rounded-md text-[11px] font-bold text-white"
+          style={{ background: routeCss(route.id) }}
+        >
+          {route.name.replace('Route ', '')}
+        </span>
+        <span className="text-sm font-semibold text-slate-800">{route.name}</span>
+        {recommended && (
+          <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white uppercase">
+            Best
+          </span>
+        )}
+        <span className="ml-auto text-xs text-slate-400">Rank {route.rank}</span>
+      </div>
+
+      <div className="mt-2 flex items-baseline gap-2">
+        <span className="text-xl font-semibold tracking-tight text-slate-900 tabular-nums">{formatDuration(route.duration_s)}</span>
+        <span className="text-sm text-slate-500 tabular-nums">{formatMiles(route.distance_mi)}</span>
+      </div>
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-xs text-slate-500">
+        <span className="flex items-center gap-1">
+          <Clock size={12} /> Arrives {formatTime(route.arrival)}
+        </span>
+        {rests > 0 && (
+          <span className="flex items-center gap-1">
+            <Bed size={12} /> {rests} rest stop{rests > 1 ? 's' : ''}
+          </span>
         )}
       </div>
 
-      <div className="mt-1 flex flex-wrap gap-x-3 text-sm text-slate-700">
-        <span>{formatMiles(route.distance_mi)}</span>
-        <span>{formatDuration(route.duration_s)}</span>
-        <span className="text-slate-500">arrive {formatTime(route.arrival)}</span>
+      {/* Miles in each risk level: the bar, then the numbers behind it */}
+      <div className="mt-3 flex h-2 gap-px overflow-hidden rounded-full bg-slate-100" aria-hidden>
+        {levels.map(({ level, miles }) => (
+          <div key={level} style={{ width: `${(miles / total) * 100}%`, background: riskCss(level) }} />
+        ))}
       </div>
-      {rests > 0 && (
-        <div className="text-xs text-slate-500">
-          {formatDuration(route.drive_time_s)} driving + {rests} rest stop{rests > 1 ? 's' : ''}
-        </div>
+      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
+        {levels.map(({ level, miles }) => (
+          <span key={level} className="flex items-center gap-1 tabular-nums">
+            <span className="h-2 w-2 rounded-full" style={{ background: riskCss(level) }} />
+            {level} {Math.round(miles)} mi
+          </span>
+        ))}
+      </div>
+      {!hazardous && (
+        <p className="mt-1.5 flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+          <CircleCheck size={12} /> No High, Severe or No Travel miles
+        </p>
       )}
 
-      <div className="mt-2">
-        <RiskBar route={route} />
+      <div className="mt-2.5 flex items-center gap-2.5 border-t whitespace-nowrap border-slate-100 pt-2.5 text-[11px] text-slate-500">
+        <span className="text-[10px] font-medium tracking-wide text-slate-400 uppercase">Worst</span>
+        <span className="flex items-center gap-1 tabular-nums" title="Highest wind gust at any checkpoint">
+          <Wind size={12} /> {Math.round(peak.gust)} mph
+        </span>
+        <span className="flex items-center gap-1 tabular-nums" title="Heaviest rain at any checkpoint">
+          <CloudRain size={12} /> {peak.rain.toFixed(2)}″/h
+        </span>
+        <span className="flex items-center gap-1 tabular-nums" title="Heaviest snow at any checkpoint">
+          <Snowflake size={12} /> {peak.snow.toFixed(1)}″/h
+        </span>
+        <span
+          className="ml-auto tabular-nums"
+          title="Distance-weighted average risk: 0 = all Low, 1 = Moderate, 2 = High, 3 = Severe, 4 = No Travel"
+        >
+          Avg <b className="text-slate-700">{s.avg_risk.toFixed(2)}</b>
+          <span className="text-slate-400">/4</span>
+        </span>
       </div>
-      <dl className="mt-2 grid grid-cols-4 gap-1 text-center text-xs">
-        <Stat label="No Travel" value={formatMiles(s.no_travel_mi)} level="No Travel" active={s.no_travel_mi > 0} />
-        <Stat label="Severe" value={formatMiles(s.severe_mi)} level="Severe" active={s.severe_mi > 0} />
-        <Stat label="High" value={formatMiles(s.high_mi)} level="High" active={s.high_mi > 0} />
-        <Stat label="Avg risk" value={`${s.avg_risk.toFixed(2)} / 4`} />
-      </dl>
     </button>
-  )
-}
-
-function Stat({ label, value, level, active }: { label: string; value: string; level?: RiskLabel; active?: boolean }) {
-  return (
-    <div className="rounded bg-white/70 py-1">
-      <dt className="text-slate-500">{label}</dt>
-      <dd className="font-semibold" style={{ color: level && active ? riskCss(level) : undefined }}>
-        {value}
-      </dd>
-    </div>
   )
 }
 
