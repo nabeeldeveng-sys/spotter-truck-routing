@@ -1,7 +1,7 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { LoaderCircle, Truck } from 'lucide-react'
+import { useMutation } from '@tanstack/react-query'
+import { Truck } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ApiError, fetchHeatmap, planTrip, reverseGeocode } from './api'
+import { planTrip, reverseGeocode } from './api'
 import CheckpointList from './components/CheckpointList'
 import ForecastSlider from './components/ForecastSlider'
 import MapView from './components/MapView'
@@ -9,15 +9,14 @@ import RecommendationCard from './components/RecommendationCard'
 import RouteCard from './components/RouteCard'
 import TripForm, { type PointField } from './components/TripForm'
 import TripSummary from './components/TripSummary'
-import WelcomeCard, { type ExampleTrip } from './components/WelcomeCard'
-import { setForecastHour } from './lib/forecastClock'
-import { decodeHeatmap, rasterize, type Metric } from './lib/heatmapRaster'
+import WelcomeCard, { ExampleTrips, type ExampleTrip } from './components/WelcomeCard'
+import { HOUR_MS, setForecastHour } from './lib/forecastClock'
+import type { Metric } from './lib/heatmapRaster'
 import { truckPositionAt } from './lib/timeline'
-import { nextHourLocal, useTripForm, validateTrip } from './lib/useTripForm'
+import { useHeatmap } from './lib/useHeatmap'
+import { nextHourLocal, useTripForm, validateTrip, type TripFormState } from './lib/useTripForm'
 import type { Checkpoint, PlanRequest, PlanResponse } from './types'
 
-const HOUR_MS = 3600_000
-const RATE_LIMIT_RETRY_MS = 30_000
 const PANEL_WIDTH = 400
 
 function useIsDesktop() {
@@ -32,37 +31,53 @@ function useIsDesktop() {
   return desktop
 }
 
+const TRUCK_STATUS = {
+  'not-departed': 'not yet departed',
+  driving: 'driving',
+  resting: 'at a rest stop',
+  arrived: 'arrived',
+} as const
+
 export default function App() {
   const { form, update } = useTripForm()
   const [formError, setFormError] = useState<string | null>(null)
   const [editing, setEditing] = useState(true)
+  const [plan, setPlan] = useState<PlanResponse | null>(null) // last good plan, kept while re-planning
+  const [planSeq, setPlanSeq] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [metric, setMetric] = useState<Metric>('risk')
   const [focus, setFocus] = useState<{ lat: number; lon: number; key: number } | null>(null)
   const [pickMode, setPickMode] = useState<PointField | null>(null)
-  const pickSeq = useRef(0)
+  // One counter per field: a late address lookup must not overwrite a newer pick or typed text.
+  const pickSeq = useRef<Record<PointField, number>>({ origin: 0, destination: 0 })
   const isDesktop = useIsDesktop()
 
   const planMutation = useMutation({
     mutationFn: planTrip,
-    onSuccess: (data: PlanResponse) => {
+    onSuccess: (data) => {
+      setPlan(data)
+      setPlanSeq((n) => n + 1)
       setSelectedId(data.recommended_route_id)
       setForecastHour(0)
       setEditing(false)
     },
   })
-  const plan = planMutation.data ?? null
 
-  const submit = useCallback(
-    (request?: PlanRequest) => {
-      const result = request ? { request } : validateTrip(form)
-      if (!result.request) return setFormError(result.error ?? null)
-      setFormError(null)
-      setPickMode(null)
-      planMutation.mutate(result.request)
-    },
-    [form, planMutation],
-  )
+  const { heatmap, status: heatmapStatus, message: heatmapMessage } = useHeatmap(plan, planSeq)
+
+  const submit = (request?: PlanRequest) => {
+    const result = request ? { request } : validateTrip(form)
+    if (!result.request) return setFormError(result.error)
+    setFormError(null)
+    setPickMode(null)
+    planMutation.mutate(result.request)
+  }
+
+  const editForm = (patch: Partial<TripFormState>) => {
+    if ('origin' in patch) pickSeq.current.origin++
+    if ('destination' in patch) pickSeq.current.destination++
+    update(patch)
+  }
 
   const runExample = (trip: ExampleTrip) => {
     const patch = {
@@ -72,12 +87,11 @@ export default function App() {
       includeHos: trip.includeHos ?? false,
       departAt: nextHourLocal(),
     }
-    update(patch)
+    editForm(patch)
     const result = validateTrip({ ...form, ...patch })
     if (result.request) submit(result.request)
   }
 
-  // Esc cancels "pick on map".
   useEffect(() => {
     if (!pickMode) return
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setPickMode(null)
@@ -87,12 +101,13 @@ export default function App() {
 
   const onMapPick = useCallback(
     (field: PointField, lat: number, lon: number) => {
-      const seq = ++pickSeq.current
+      const seq = ++pickSeq.current[field]
+      const setLabel = (label: string) => seq === pickSeq.current[field] && update({ [field]: { lat, lon, label } })
       // Show the pin right away; fill in the address when the lookup returns.
       update({ [field]: { lat, lon, label: 'Finding address…' } })
       reverseGeocode(lat, lon)
-        .then((place) => seq === pickSeq.current && update({ [field]: { lat, lon, label: place.label } }))
-        .catch(() => seq === pickSeq.current && update({ [field]: { lat, lon, label: `${lat.toFixed(4)}, ${lon.toFixed(4)}` } }))
+        .then((place) => setLabel(place.label))
+        .catch(() => setLabel(`${lat.toFixed(4)}, ${lon.toFixed(4)}`))
       // Picking the origin flows straight into picking the destination if it's empty.
       setPickMode(field === 'origin' && !form.destination ? 'destination' : null)
       setEditing(true)
@@ -100,82 +115,46 @@ export default function App() {
     [form.destination, update],
   )
 
-  const heatmapQuery = useQuery({
-    queryKey: ['heatmap', plan],
-    queryFn: () => fetchHeatmap(plan!, plan!.routes),
-    enabled: plan !== null,
-    staleTime: Infinity,
-    // The free weather API allows 600 locations a minute; if we hit it, wait and retry.
-    retry: (count, error) => count < 3 && error instanceof ApiError && error.status === 503,
-    retryDelay: RATE_LIMIT_RETRY_MS,
-  })
-
-  const heatmap = useMemo(() => (heatmapQuery.data ? decodeHeatmap(heatmapQuery.data) : null), [heatmapQuery.data])
-  const heatmapFrames = useMemo(() => (heatmap ? rasterize(heatmap, metric) : null), [heatmap, metric])
-
   const departMs = plan ? Date.parse(plan.depart_at) : 0
   const startMs = Math.floor(departMs / HOUR_MS) * HOUR_MS // slider 0 = departure hour (matches the backend)
   const selected = plan?.routes.find((r) => r.id === selectedId) ?? null
 
   const trip = useMemo(
     () =>
-      selected
-        ? { startHour: (departMs - startMs) / HOUR_MS, endHour: (Date.parse(selected.arrival) - startMs) / HOUR_MS }
-        : null,
+      selected && {
+        startHour: (departMs - startMs) / HOUR_MS,
+        endHour: (Date.parse(selected.arrival) - startMs) / HOUR_MS,
+      },
     [selected, departMs, startMs],
   )
 
   const focusCheckpoint = useCallback((c: Checkpoint) => setFocus({ lat: c.lat, lon: c.lon, key: Date.now() }), [])
 
-  const truckStatusAt = useCallback(
-    (hour: number) => {
-      if (!selected) return ''
-      const elapsed = (startMs + hour * HOUR_MS - departMs) / 1000
-      const status = truckPositionAt(selected, elapsed, departMs).status
-      return {
-        'not-departed': 'not yet departed',
-        driving: `driving ${selected.name}`,
-        resting: 'at a rest stop',
-        arrived: 'arrived',
-      }[status]
-    },
-    [selected, startMs, departMs],
-  )
-
-  const heatmapStatus = heatmapQuery.isSuccess
-    ? 'ready'
-    : heatmapQuery.isError
-      ? 'error'
-      : heatmapQuery.failureCount > 0
-        ? 'retrying'
-        : 'loading'
-  const heatmapMessage =
-    heatmapStatus === 'retrying'
-      ? 'Weather service busy (free tier). Retrying in 30 s…'
-      : heatmapStatus === 'error'
-        ? `Heatmap unavailable: ${(heatmapQuery.error as Error).message}`
-        : undefined
+  const truckStatusAt = (hour: number) => {
+    if (!selected) return ''
+    const status = truckPositionAt(selected, (startMs + hour * HOUR_MS - departMs) / 1000, departMs).status
+    return status === 'driving' ? `driving ${selected.name}` : TRUCK_STATUS[status]
+  }
 
   const mapPadding = useMemo(
     () =>
       isDesktop
         ? { top: 60, bottom: 200, left: PANEL_WIDTH + 60, right: 60 }
-        : { top: 40, bottom: 220, left: 30, right: 30 },
+        : { top: Math.round(window.innerHeight * 0.45), bottom: 230, left: 30, right: 30 },
     [isDesktop],
   )
-
-  const showForm = editing || !plan
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-200 font-sans text-slate-900">
       <div className="absolute inset-0">
         <MapView
           plan={plan}
-          selectedId={selectedId}
+          selected={selected}
           onSelectRoute={setSelectedId}
-          heatmap={heatmap}
-          heatmapFrames={heatmapFrames}
+          departMs={departMs}
           startMs={startMs}
+          heatmap={heatmap}
+          metric={metric}
           focus={focus}
           origin={form.origin}
           destination={form.destination}
@@ -185,10 +164,11 @@ export default function App() {
         />
       </div>
 
-      <div className="pointer-events-none absolute inset-0 flex flex-col gap-3 p-2 md:flex-row md:p-4">
-        {/* Floating side panel */}
+      <div className="pointer-events-none absolute inset-0 flex flex-col gap-3 p-2 pr-12 md:flex-row md:p-4">
         <aside
-          className="pointer-events-auto flex max-h-[58vh] w-full shrink-0 flex-col overflow-hidden rounded-2xl bg-white shadow-panel md:max-h-full md:self-start"
+          className={`pointer-events-auto flex w-full shrink-0 flex-col overflow-hidden rounded-2xl bg-white shadow-panel md:max-h-full md:self-start ${
+            plan ? 'max-h-[40vh]' : 'max-h-[58vh]'
+          }`}
           style={isDesktop ? { width: PANEL_WIDTH } : undefined}
         >
           <header className="flex items-center gap-3 bg-ink-900 px-5 py-3.5 text-white">
@@ -203,20 +183,26 @@ export default function App() {
 
           <div className="panel-scroll flex-1 overflow-y-auto">
             <section className="px-5 py-4">
-              {showForm ? (
+              {editing || !plan ? (
                 <TripForm
                   form={form}
-                  update={update}
+                  update={editForm}
                   onSubmit={() => submit()}
                   loading={planMutation.isPending}
-                  error={formError ?? (planMutation.isError ? (planMutation.error as Error).message : null)}
+                  error={formError ?? planMutation.error?.message ?? null}
                   pickMode={pickMode}
                   onPickModeChange={setPickMode}
                 />
               ) : (
-                <TripSummary plan={plan!} origin={form.origin} destination={form.destination} onEdit={() => setEditing(true)} />
+                <TripSummary plan={plan} origin={form.origin} destination={form.destination} onEdit={() => setEditing(true)} />
               )}
             </section>
+
+            {!isDesktop && !plan && !planMutation.isPending && (
+              <section className="border-t border-slate-100 px-5 py-4">
+                <ExampleTrips onExample={runExample} />
+              </section>
+            )}
 
             {planMutation.isPending && <ResultsSkeleton />}
 
@@ -229,6 +215,7 @@ export default function App() {
                       key={r.id}
                       route={r}
                       recommended={r.id === plan.recommended_route_id}
+                      blocked={plan.all_routes_blocked}
                       selected={r.id === selectedId}
                       onSelect={setSelectedId}
                     />
@@ -265,14 +252,6 @@ export default function App() {
             <div className="absolute inset-x-0 top-2 flex justify-center">
               <div className="rounded-full bg-ink-900 px-4 py-2 text-sm text-white shadow-panel">
                 Click the map to set the {pickMode} · Esc to cancel
-              </div>
-            </div>
-          )}
-          {planMutation.isPending && (
-            <div className="absolute inset-x-0 top-2 flex justify-center">
-              <div className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm text-slate-700 shadow-panel">
-                <LoaderCircle size={16} className="animate-spin text-brand-600" />
-                Finding truck routes and checking the forecast at every checkpoint…
               </div>
             </div>
           )}

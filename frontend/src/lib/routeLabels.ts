@@ -1,8 +1,7 @@
 import type { Route } from '../types'
 
 export interface RouteLabel {
-  id: string
-  text: string
+  route: Route
   position: [number, number]
 }
 
@@ -15,10 +14,8 @@ function every<T>(items: T[], max: number): T[] {
 }
 
 /**
- * Where to put each route's "A" / "B" / "C" label: the point of its path that
- * is farthest from the other routes, so labels sit where the routes visibly
- * split instead of on shared highway. Endpoints are skipped since every route
- * shares them.
+ * Where to put each route's label: the point of its path farthest from the
+ * other routes, so labels sit where routes visibly split. Endpoints are skipped.
  */
 export function routeLabels(routes: Route[]): RouteLabel[] {
   return routes.map((route) => {
@@ -42,6 +39,6 @@ export function routeLabels(routes: Route[]): RouteLabel[] {
         best = [lon, lat]
       }
     }
-    return { id: route.id, text: route.name.replace('Route ', ''), position: best as [number, number] }
+    return { route, position: best }
   })
 }

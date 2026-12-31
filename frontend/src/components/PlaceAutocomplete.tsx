@@ -75,6 +75,7 @@ export default function PlaceAutocomplete({ label, placeholder, value, onChange,
         role="combobox"
         aria-expanded={searching && results.length > 0}
         aria-controls={`${id}-list`}
+        aria-activedescendant={searching && results[active] ? `${id}-opt-${active}` : undefined}
         autoComplete="off"
         className={`w-full rounded-lg border bg-slate-50 py-2.5 pr-10 pl-3 text-sm text-slate-900 transition placeholder:text-slate-400 focus:bg-white focus:ring-2 focus:outline-none ${
           picking ? 'border-brand-600 ring-2 ring-blue-200' : 'border-slate-200 focus:border-brand-600 focus:ring-blue-100'
@@ -115,6 +116,7 @@ export default function PlaceAutocomplete({ label, placeholder, value, onChange,
           {results.map((place, i) => (
             <li
               key={`${place.lat},${place.lon},${i}`}
+              id={`${id}-opt-${i}`}
               role="option"
               aria-selected={i === active}
               className={`flex cursor-pointer items-center gap-2 px-3 py-2 ${i === active ? 'bg-blue-50 text-slate-900' : 'text-slate-700'}`}

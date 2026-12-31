@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { formatTime, localTimeZone } from '../lib/format'
+import { formatTime, formatWind, localTimeZone } from '../lib/format'
 import { RISK_RGB } from '../lib/risk'
 import type { Checkpoint, RiskLabel } from '../types'
 
@@ -39,8 +39,10 @@ function CheckpointList({ checkpoints, onFocus }: Props) {
             <tr
               key={c.index}
               onClick={() => onFocus(c)}
+              onKeyDown={(e) => e.key === 'Enter' && onFocus(c)}
+              tabIndex={0}
               title={c.reasons.join('\n') || 'No weather hazards'}
-              className="cursor-pointer transition hover:bg-blue-50/60"
+              className="cursor-pointer transition hover:bg-blue-50/60 focus:bg-blue-50 focus:outline-none"
             >
               <td className="px-2.5 py-1.5 font-medium text-slate-700 tabular-nums">{Math.round(c.mile)}</td>
               <td className="px-2 py-1.5 whitespace-nowrap text-slate-600">{formatTime(c.eta)}</td>
@@ -48,7 +50,7 @@ function CheckpointList({ checkpoints, onFocus }: Props) {
                 <LevelPill level={c.level} />
               </td>
               <td className="px-2 py-1.5 text-right whitespace-nowrap text-slate-600 tabular-nums">
-                {c.weather ? `${Math.round(c.weather.wind_mph)}/${c.weather.gust_mph == null ? '–' : Math.round(c.weather.gust_mph)}` : '–'}
+                {c.weather ? formatWind(c.weather.wind_mph, c.weather.gust_mph) : '–'}
               </td>
               <td className="px-2.5 py-1.5 text-right whitespace-nowrap text-slate-600 tabular-nums">
                 {c.weather ? (c.weather.snow_in > 0 ? `${c.weather.snow_in.toFixed(2)}″ ❄` : `${c.weather.rain_in.toFixed(2)}″`) : '–'}

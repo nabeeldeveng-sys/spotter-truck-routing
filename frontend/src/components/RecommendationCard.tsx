@@ -20,7 +20,7 @@ export default function RecommendationCard({ plan }: { plan: PlanResponse }) {
       {best && (
         <p className="mt-1.5 flex items-center gap-2 text-lg font-semibold tracking-tight">
           <span className="h-3 w-3 rounded-full" style={{ background: routeCss(best.id) }} />
-          Take {best.name}
+          {blocked ? `Least risky: ${best.name}` : `Take ${best.name}`}
         </p>
       )}
       <p className="mt-1 text-sm leading-snug opacity-90">{plan.recommendation_reason}</p>

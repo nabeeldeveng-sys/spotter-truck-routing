@@ -11,3 +11,4 @@ const ROUTE_RGB: Record<string, RGB> = {
 
 export const routeRgb = (id: string): RGB => ROUTE_RGB[id] ?? [100, 116, 139]
 export const routeCss = (id: string) => `rgb(${routeRgb(id).join(',')})`
+export const routeLetter = (id: string) => id.toUpperCase()

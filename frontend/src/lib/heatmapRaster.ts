@@ -1,11 +1,7 @@
 /**
- * Turns the heatmap payload into one small image per forecast hour.
- *
- * All 49 frames are drawn once, up front, so moving the slider only swaps which
- * image the map shows: no network, no recomputation, no React work beyond
- * changing one layer prop. Each grid cell is one pixel; the image is then
- * upscaled with smoothing and the GPU's linear filtering blends cells into a
- * smooth field. Cells outside the route corridor stay transparent.
+ * Draws the heatmap for any slider time. Between two forecast hours each cell's
+ * risk value is interpolated, then coloured, so playback flows smoothly with
+ * no opacity pulse. One pixel per cell (≤ 220 cells), upscaled with smoothing.
  */
 import type { HeatmapChannel, HeatmapResponse } from '../types'
 import { buildRiskLut } from './risk'
@@ -19,14 +15,15 @@ export const METRIC_LABELS: Record<Metric, string> = {
   snow: 'Snow',
 }
 
-const UPSCALE = 4 // source pixels per cell in the smoothed image
+const UPSCALE = 4 // output pixels per cell side
+const LUT = buildRiskLut()
 
 export interface DecodedHeatmap {
   raw: HeatmapResponse
   nCells: number
   frameTimes: number[] // ms timestamps
   channels: Record<HeatmapChannel, Uint8Array>
-  /** cell index in `cells` for each (row, col), or -1 outside the corridor */
+  /** cell index for each (row, col) grid slot, or -1 outside the corridor */
   cellAt: Int32Array
 }
 
@@ -43,69 +40,74 @@ export function decodeHeatmap(raw: HeatmapResponse): DecodedHeatmap {
   ) as Record<HeatmapChannel, Uint8Array>
   const cellAt = new Int32Array(raw.rows * raw.cols).fill(-1)
   raw.cells.forEach((gridIndex, i) => (cellAt[gridIndex] = i))
-  return {
-    raw,
-    nCells: raw.cells.length,
-    frameTimes: raw.frames.map((f) => Date.parse(f)),
-    channels,
-    cellAt,
-  }
+  return { raw, nCells: raw.cells.length, frameTimes: raw.frames.map((f) => Date.parse(f)), channels, cellAt }
 }
 
-/** Risk index byte (0–255 ↔ 0–4) for one cell in one frame. */
-function indexByte(h: DecodedHeatmap, metric: Metric, offset: number): number {
+/** Risk index byte (0–255 ↔ 0–4) per cell and frame; overall risk is the worst hazard. */
+function indexBytes(h: DecodedHeatmap, metric: Metric): Uint8Array {
   const { wind_index, rain_index, snow_index } = h.channels
-  switch (metric) {
-    case 'wind':
-      return wind_index[offset]
-    case 'rain':
-      return rain_index[offset]
-    case 'snow':
-      return snow_index[offset]
-    default:
-      // Overall risk is the worst hazard, same as the checkpoint rule.
-      return Math.max(wind_index[offset], rain_index[offset], snow_index[offset])
-  }
+  if (metric === 'wind') return wind_index
+  if (metric === 'rain') return rain_index
+  if (metric === 'snow') return snow_index
+  return wind_index.map((w, i) => Math.max(w, rain_index[i], snow_index[i]))
 }
 
-const LUT = buildRiskLut()
+export class HeatmapPainter {
+  private readonly h: DecodedHeatmap
+  private readonly bytes: Uint8Array
+  private readonly small: HTMLCanvasElement
+  private readonly image: ImageData
+  // deck.gl uploads a new texture when the image reference changes, so frames
+  // alternate between two canvases.
+  private readonly outputs: HTMLCanvasElement[]
+  private flip = 0
+  private lastHour = NaN
 
-export function rasterize(h: DecodedHeatmap, metric: Metric): HTMLCanvasElement[] {
-  const { rows, cols, cells } = h.raw
-  const small = document.createElement('canvas')
-  small.width = cols
-  small.height = rows
-  const smallCtx = small.getContext('2d')!
+  constructor(h: DecodedHeatmap, metric: Metric) {
+    this.h = h
+    const { rows, cols } = h.raw
+    this.bytes = indexBytes(h, metric)
+    this.small = Object.assign(document.createElement('canvas'), { width: cols, height: rows })
+    this.image = new ImageData(cols, rows)
+    this.outputs = [0, 1].map(() => Object.assign(document.createElement('canvas'), { width: cols * UPSCALE, height: rows * UPSCALE }))
+  }
 
-  return h.frameTimes.map((_, frame) => {
-    const image = smallCtx.createImageData(cols, rows)
-    const px = image.data
-    const base = frame * h.nCells
+  frame(hour: number): HTMLCanvasElement {
+    const current = this.outputs[this.flip]
+    if (hour === this.lastHour) return current
+    this.lastHour = hour
+
+    const { rows, cols, cells } = this.h.raw
+    const last = this.h.frameTimes.length - 1
+    const base = Math.min(Math.floor(hour), last)
+    const next = Math.min(base + 1, last)
+    const t = hour - base
+    const px = this.image.data
     cells.forEach((gridIndex, i) => {
-      const row = Math.floor(gridIndex / cols)
-      const col = gridIndex % cols
-      const y = rows - 1 - row // image y=0 is north; grid row 0 is south
-      const p = (y * cols + col) * 4
-      const lut = indexByte(h, metric, base + i) * 4
+      const a = this.bytes[base * this.h.nCells + i]
+      const b = this.bytes[next * this.h.nCells + i]
+      const lut = Math.round(a + (b - a) * t) * 4
+      const y = rows - 1 - Math.floor(gridIndex / cols) // image y=0 is north; grid row 0 is south
+      const p = (y * cols + (gridIndex % cols)) * 4
       px[p] = LUT[lut]
       px[p + 1] = LUT[lut + 1]
       px[p + 2] = LUT[lut + 2]
       px[p + 3] = LUT[lut + 3]
     })
-    smallCtx.putImageData(image, 0, 0)
+    this.small.getContext('2d')!.putImageData(this.image, 0, 0)
 
-    const out = document.createElement('canvas')
-    out.width = cols * UPSCALE
-    out.height = rows * UPSCALE
+    this.flip = 1 - this.flip
+    const out = this.outputs[this.flip]
     const ctx = out.getContext('2d')!
+    ctx.clearRect(0, 0, out.width, out.height)
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(small, 0, 0, out.width, out.height)
+    ctx.drawImage(this.small, 0, 0, out.width, out.height)
     return out
-  })
+  }
 }
 
-export interface CellWeather {
+interface CellWeather {
   gust: number
   rain: number
   snow: number

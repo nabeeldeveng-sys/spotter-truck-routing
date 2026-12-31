@@ -1,14 +1,11 @@
 /**
- * The forecast slider's position (hours after departure, 0–48).
- *
- * This lives outside React state on purpose. Scrubbing or playing updates it up
- * to 60 times a second, and only the map and the slider need to know. Keeping it
- * in a tiny external store means the side panel (route cards, checkpoint table)
- * never re-renders while you scrub.
+ * The slider position in hours (0–48), kept outside React state: it changes up
+ * to 60 times a second and only the map overlay and the slider subscribe to it.
  */
 import { useSyncExternalStore } from 'react'
 
 export const FORECAST_HOURS = 48
+export const HOUR_MS = 3_600_000
 
 let hour = 0
 const listeners = new Set<() => void>()

@@ -2,17 +2,18 @@ import { Bed, CircleCheck, Clock, CloudRain, Snowflake, Wind } from 'lucide-reac
 import { memo, useMemo } from 'react'
 import { formatDuration, formatMiles, formatTime } from '../lib/format'
 import { RISK_LEVELS, riskCss } from '../lib/risk'
-import { routeCss } from '../lib/routeColors'
+import { routeCss, routeLetter } from '../lib/routeColors'
 import type { RiskLabel, Route } from '../types'
 
 interface Props {
   route: Route
   recommended: boolean
+  blocked: boolean // every route crosses No Travel
   selected: boolean
   onSelect: (id: string) => void
 }
 
-const MILES_KEY: Record<RiskLabel, keyof Route['summary']> = {
+const MILES_KEY: Record<RiskLabel, 'low_mi' | 'moderate_mi' | 'high_mi' | 'severe_mi' | 'no_travel_mi'> = {
   Low: 'low_mi',
   Moderate: 'moderate_mi',
   High: 'high_mi',
@@ -34,11 +35,11 @@ function peakWeather(route: Route) {
   return { gust, rain, snow }
 }
 
-function RouteCard({ route, recommended, selected, onSelect }: Props) {
+function RouteCard({ route, recommended, blocked, selected, onSelect }: Props) {
   const s = route.summary
   const rests = route.rest_stops.length
   const peak = useMemo(() => peakWeather(route), [route])
-  const levels = RISK_LEVELS.map((level) => ({ level, miles: s[MILES_KEY[level]] as number })).filter((l) => l.miles >= 0.5)
+  const levels = RISK_LEVELS.map((level) => ({ level, miles: s[MILES_KEY[level]] })).filter((l) => l.miles >= 0.5)
   const hazardous = s.high_mi + s.severe_mi + s.no_travel_mi >= 0.5
   const total = route.distance_mi || 1
 
@@ -57,12 +58,16 @@ function RouteCard({ route, recommended, selected, onSelect }: Props) {
           className="flex h-5 w-5 items-center justify-center rounded-md text-[11px] font-bold text-white"
           style={{ background: routeCss(route.id) }}
         >
-          {route.name.replace('Route ', '')}
+          {routeLetter(route.id)}
         </span>
         <span className="text-sm font-semibold text-slate-800">{route.name}</span>
         {recommended && (
-          <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white uppercase">
-            Best
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white uppercase ${
+              blocked ? 'bg-purple-700' : 'bg-emerald-600'
+            }`}
+          >
+            {blocked ? 'Least risky' : 'Best'}
           </span>
         )}
         <span className="ml-auto text-xs text-slate-400">Rank {route.rank}</span>

@@ -1,6 +1,6 @@
 import type { Route } from '../types'
 
-export interface TruckPosition {
+interface TruckPosition {
   position: [number, number] // [lon, lat]
   status: 'not-departed' | 'driving' | 'resting' | 'arrived'
 }

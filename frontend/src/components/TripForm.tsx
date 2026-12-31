@@ -73,19 +73,13 @@ export default function TripForm({ form, update, onSubmit, loading, error, pickM
         <button
           type="button"
           onClick={swap}
-          disabled={!form.origin && !form.destination}
+          disabled={!form.origin || !form.destination}
           title="Swap origin and destination"
           className="self-center rounded-full p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-30"
         >
           <ArrowUpDown size={16} />
         </button>
       </div>
-      {pickMode && (
-        <p className="-mt-2 rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-900">
-          Click the map to set the <b>{pickMode}</b>. Press Esc to cancel.
-        </p>
-      )}
-
       <div>
         <FieldLabel icon={<Calendar size={13} />} text="Departure" />
         <input

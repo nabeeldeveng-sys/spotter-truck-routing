@@ -23,6 +23,11 @@ export function formatTime(value: string | Date): string {
 export const localTimeZone =
   timeZoneFormat.formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value ?? ''
 
+/** "18/29": sustained wind / gusts in mph. */
+export function formatWind(windMph: number, gustMph: number | null): string {
+  return `${Math.round(windMph)}/${gustMph == null ? '–' : Math.round(gustMph)}`
+}
+
 export function formatMiles(miles: number): string {
   return `${Math.round(miles).toLocaleString()} mi`
 }

@@ -11,7 +11,7 @@ export interface TripFormState {
   includeHos: boolean
 }
 
-export const MAX_LOAD_LB = 80_000
+export const MAX_LOAD_LB = 50_000
 export const MAX_DAYS_AHEAD = 7
 
 export function nextHourLocal(offsetHours = 1): string {
@@ -26,16 +26,16 @@ export function nowLocal(): string {
   return toLocalInputValue(new Date(Math.ceil(Date.now() / step) * step))
 }
 
-const initialState: TripFormState = {
+const initialState = (): TripFormState => ({
   origin: null,
   destination: null,
   departAt: nextHourLocal(),
   load: '35000',
   intervalMi: 25,
   includeHos: false,
-}
+})
 
-export type Validation = { request: PlanRequest; error?: undefined } | { request?: undefined; error: string }
+type Validation = { request: PlanRequest; error?: undefined } | { request?: undefined; error: string }
 
 export function validateTrip(s: TripFormState): Validation {
   const loadLb = Number(s.load)
@@ -47,7 +47,7 @@ export function validateTrip(s: TripFormState): Validation {
   if (depart.getTime() > Date.now() + MAX_DAYS_AHEAD * 86_400_000)
     return { error: `Departure must be within ${MAX_DAYS_AHEAD} days (forecast range).` }
   if (s.load.trim() === '' || !Number.isFinite(loadLb) || loadLb < 0 || loadLb > MAX_LOAD_LB)
-    return { error: 'Load must be between 0 and 80,000 lb.' }
+    return { error: 'Load must be between 0 and 50,000 lb (80,000 lb gross with the truck).' }
   return {
     request: {
       origin: s.origin,

@@ -1,6 +1,6 @@
 import { CloudRain, Flag, Gauge, LoaderCircle, Pause, Play, RotateCcw, Snowflake, Truck, Wind } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { FORECAST_HOURS, getForecastHour, setForecastHour, useForecastHour } from '../lib/forecastClock'
+import { FORECAST_HOURS, HOUR_MS, getForecastHour, setForecastHour, useForecastHour } from '../lib/forecastClock'
 import { formatTime } from '../lib/format'
 import { METRIC_LABELS, type Metric } from '../lib/heatmapRaster'
 import { RISK_LEVELS, riskCss } from '../lib/risk'
@@ -84,14 +84,14 @@ export default function ForecastSlider({ startMs, metric, onMetricChange, status
     const ticks: { pct: number; label: string }[] = []
     const d = new Date(startMs)
     d.setHours(24, 0, 0, 0)
-    while (d.getTime() < startMs + FORECAST_HOURS * 3600_000) {
-      ticks.push({ pct: ((d.getTime() - startMs) / (FORECAST_HOURS * 3600_000)) * 100, label: dayFormat.format(d) })
+    while (d.getTime() < startMs + FORECAST_HOURS * HOUR_MS) {
+      ticks.push({ pct: ((d.getTime() - startMs) / (FORECAST_HOURS * HOUR_MS)) * 100, label: dayFormat.format(d) })
       d.setDate(d.getDate() + 1)
     }
     return ticks
   }, [startMs])
 
-  const time = new Date(startMs + hour * 3600_000)
+  const time = new Date(startMs + hour * HOUR_MS)
   const pct = (h: number) => `${(Math.min(Math.max(h, 0), FORECAST_HOURS) / FORECAST_HOURS) * 100}%`
   const arrived = atTripEnd
   const tripPlaying = playing && mode === 'trip'
@@ -164,12 +164,15 @@ export default function ForecastSlider({ startMs, metric, onMetricChange, status
             <span
               className="absolute flex items-center gap-1"
               style={
+                // Anchor the flag so it never runs off either end of the track.
                 tripEnd / FORECAST_HOURS > 0.8
                   ? { right: `calc(100% - ${pct(tripEnd)})` }
-                  : { left: pct(tripEnd), transform: 'translateX(-50%)' }
+                  : tripEnd / FORECAST_HOURS < 0.2
+                    ? { left: `max(0px, calc(${pct(tripEnd)} - 12px))` }
+                    : { left: pct(tripEnd), transform: 'translateX(-50%)' }
               }
             >
-              <Flag size={10} /> Arrives {formatTime(new Date(startMs + trip.endHour * 3600_000))}
+              <Flag size={10} /> Arrives {formatTime(new Date(startMs + trip.endHour * HOUR_MS))}
               {trip.endHour > FORECAST_HOURS && ' (after +48 h)'}
             </span>
           </div>
@@ -195,8 +198,17 @@ export default function ForecastSlider({ startMs, metric, onMetricChange, status
             setPlaying(false)
             setForecastHour(Number(e.target.value))
           }}
+          onKeyDown={(e) => {
+            // Fine steps keep dragging smooth; arrow keys move a whole hour.
+            const delta = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]
+            if (!delta) return
+            e.preventDefault()
+            setPlaying(false)
+            setForecastHour(Math.round(getForecastHour()) + delta)
+          }}
           className="timeline relative block w-full"
           aria-label="Forecast hour"
+          aria-valuetext={formatTime(time)}
         />
         <div className="relative mt-1.5 h-4 text-[10px] text-slate-400">
           <span className="absolute left-0">Departure</span>
@@ -217,6 +229,14 @@ export default function ForecastSlider({ startMs, metric, onMetricChange, status
               {l}
             </span>
           ))}
+          <span className="flex items-center gap-1 border-l border-slate-200 pl-3">
+            <span className="h-3 w-3 rounded-full border-2 border-ink-900 bg-orange-600" /> Truck
+          </span>
+          {trip && (
+            <span className="flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-full border-2 border-ink-900 bg-white" /> Rest stop
+            </span>
+          )}
         </div>
         {status !== 'ready' && (
           <p className={`flex items-center gap-1.5 text-[11px] ${status === 'error' ? 'text-red-600' : 'text-slate-500'}`}>

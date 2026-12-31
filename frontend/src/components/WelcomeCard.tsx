@@ -11,7 +11,7 @@ export interface ExampleTrip {
 }
 
 // Hand-picked trips that show different parts of the app in one click.
-export const EXAMPLE_TRIPS: ExampleTrip[] = [
+const EXAMPLE_TRIPS: ExampleTrip[] = [
   {
     title: 'Dallas → Houston',
     note: 'Short haul, ~240 mi',
@@ -49,6 +49,30 @@ const STEPS = [
   { icon: RouteIcon, text: 'Three truck routes are ranked by Severe and High-risk miles, then travel time.' },
 ]
 
+/** The example-trip buttons; on phones they sit under the form instead of in the welcome card. */
+export function ExampleTrips({ onExample }: { onExample: (trip: ExampleTrip) => void }) {
+  return (
+    <div>
+      <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+        <Sparkles size={13} /> Try an example
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        {EXAMPLE_TRIPS.map((trip) => (
+          <button
+            key={trip.title}
+            type="button"
+            onClick={() => onExample(trip)}
+            className="rounded-xl border border-slate-200 px-3 py-2 text-left transition hover:border-brand-600 hover:bg-blue-50/50"
+          >
+            <span className="block text-sm font-medium text-slate-800">{trip.title}</span>
+            <span className="block text-[11px] text-slate-500">{trip.note}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export default function WelcomeCard({ onExample }: { onExample: (trip: ExampleTrip) => void }) {
   return (
     <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-white/60 bg-white/95 p-6 shadow-panel backdrop-blur">
@@ -67,22 +91,7 @@ export default function WelcomeCard({ onExample }: { onExample: (trip: ExampleTr
       </ol>
 
       <div className="mt-5 border-t border-slate-100 pt-4">
-        <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase">
-          <Sparkles size={13} /> Try an example
-        </p>
-        <div className="grid grid-cols-2 gap-2">
-          {EXAMPLE_TRIPS.map((trip) => (
-            <button
-              key={trip.title}
-              type="button"
-              onClick={() => onExample(trip)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-left transition hover:border-brand-600 hover:bg-blue-50/50"
-            >
-              <span className="block text-sm font-medium text-slate-800">{trip.title}</span>
-              <span className="block text-[11px] text-slate-500">{trip.note}</span>
-            </button>
-          ))}
-        </div>
+        <ExampleTrips onExample={onExample} />
       </div>
     </div>
   )

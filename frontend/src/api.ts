@@ -1,4 +1,4 @@
-import type { HeatmapResponse, Place, PlanRequest, PlanResponse, Route } from './types'
+import type { HeatmapResponse, Place, PlanRequest, PlanResponse } from './types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -27,7 +27,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
       ...init,
       headers: { 'Content-Type': 'application/json', ...init?.headers },
     })
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
     throw new ApiError(0, 'Could not reach the server. Check your connection.')
   }
   const body = await response.json().catch(() => null)
@@ -44,11 +45,11 @@ export function planTrip(body: PlanRequest): Promise<PlanResponse> {
   return request('/api/plan', { method: 'POST', body: JSON.stringify(body) })
 }
 
-export function fetchHeatmap(plan: PlanResponse, routes: Route[]): Promise<HeatmapResponse> {
+export function fetchHeatmap(plan: PlanResponse): Promise<HeatmapResponse> {
   return request('/api/heatmap', {
     method: 'POST',
     body: JSON.stringify({
-      paths: routes.map((r) => r.path),
+      paths: plan.routes.map((r) => r.path),
       depart_at: plan.depart_at,
       load_lb: plan.load_lb,
     }),
