@@ -1,15 +1,11 @@
 """
 Corridor grid for the weather heatmap.
 
-We lay a regular lat/lon grid over the routes' bounding box and keep only
-cells within `buffer_mi` of a route, so we don't spend weather lookups on
-empty map. Cells are sized so a long trip still stays under MAX_CELLS
-lookups (the free weather tier has a daily quota).
+A regular lat/lon grid over the routes, keeping only cells within `buffer_mi`
+of a route, sized so even long trips stay under MAX_CELLS weather lookups.
 
-For the picture to look smooth, each cell gets a *continuous* risk index
-(e.g. 40 mph gusts → 2.5) rather than the stepped levels used for
-checkpoints. The heatmap is a visual aid; route scoring always uses the
-exact rules in risk.py.
+Cells get a continuous 0–4 risk index (40 mph gusts → 2.5) so the picture is
+smooth. It is a visual aid only; route scoring uses the exact rules in risk.py.
 """
 
 from __future__ import annotations
@@ -18,20 +14,18 @@ import math
 from dataclasses import dataclass
 
 from . import geo
-from .risk import LOAD_NO_TRAVEL_LB, LOAD_SEVERE_LB, Weather
+from .risk import RAIN_EDGES, SNOW_EDGES, WIND_EDGES, apply_load_rules
 
 MILES_PER_DEG_LAT = 69.0
 BUFFER_MI = 40.0
 MIN_CELL_MI = 10.0
-MAX_CELL_MI = 60.0
-# Open-Meteo free tier: 600 locations/minute. A plan uses ~50–150 for checkpoints,
-# so the heatmap stays well under the rest.
+# Weather lookups per heatmap; the plan's checkpoints share Open-Meteo's
+# 600-a-minute free quota with it (see services.WEATHER_POINT_BUDGET).
 MAX_CELLS = 220
 
-# Lower bounds of Moderate, High, Severe, No Travel for each condition.
-WIND_EDGES = (25.0, 35.0, 45.0, 55.0)
-RAIN_EDGES = (0.10, 0.25, 0.50, 1.00)
-SNOW_EDGES = (0.5, 1.0, 2.0, 3.0)
+
+class CorridorTooLarge(ValueError):
+    """The routes cover too much ground for a heatmap within the weather quota."""
 
 
 @dataclass(frozen=True)
@@ -62,14 +56,13 @@ def build_grid(paths: list[list[geo.Point]], buffer_mi: float = BUFFER_MI) -> Gr
     # budget, then grow cells if the estimate undershot (grid snapping adds a few).
     total_len = sum(geo.cumulative_miles(path)[-1] for path in paths)
     area = max(total_len, 1.0) * 2 * buffer_mi
-    cell_mi = min(MAX_CELL_MI, max(MIN_CELL_MI, math.sqrt(area / MAX_CELLS)))
-    grid = _grid_for(paths, buffer_mi, cell_mi)
-    for _ in range(4):
-        if len(grid.cells) <= MAX_CELLS or cell_mi >= MAX_CELL_MI:
-            break
-        cell_mi = min(MAX_CELL_MI, cell_mi * math.sqrt(len(grid.cells) / MAX_CELLS) * 1.05)
+    cell_mi = max(MIN_CELL_MI, math.sqrt(area / MAX_CELLS))
+    for _ in range(6):
         grid = _grid_for(paths, buffer_mi, cell_mi)
-    return grid
+        if len(grid.cells) <= MAX_CELLS:
+            return grid
+        cell_mi *= math.sqrt(len(grid.cells) / MAX_CELLS) * 1.05
+    raise CorridorTooLarge("These routes cover too much ground for a weather heatmap.")
 
 
 def _grid_for(paths: list[list[geo.Point]], buffer_mi: float, cell_mi: float) -> Grid:
@@ -128,12 +121,9 @@ def continuous_level(value: float, edges: tuple[float, float, float, float]) -> 
 
 
 def wind_index(gust_mph: float, load_lb: float) -> float:
-    level = continuous_level(gust_mph, WIND_EDGES)
-    if 45 <= gust_mph < 55 and load_lb > LOAD_NO_TRAVEL_LB:
-        return 4.0
-    if 35 <= gust_mph < 45 and load_lb > LOAD_SEVERE_LB:
-        return max(level, 3.0)
-    return level
+    # The continuous index never falls below the stepped level, so taking the
+    # max applies the load rules without restating them.
+    return max(continuous_level(gust_mph, WIND_EDGES), float(apply_load_rules(gust_mph, load_lb)))
 
 
 def rain_index(rain_in: float) -> float:
@@ -142,7 +132,3 @@ def rain_index(rain_in: float) -> float:
 
 def snow_index(snow_in: float) -> float:
     return continuous_level(snow_in, SNOW_EDGES)
-
-
-def composite_index(w: Weather, load_lb: float) -> float:
-    return max(wind_index(w.effective_wind_mph, load_lb), rain_index(w.rain_in), snow_index(w.snow_in))

@@ -1,10 +1,8 @@
 """
-TomTom Routing + Search client.
+TomTom routing (truck mode) and place search.
 
-Routing uses truck mode so routes respect truck restrictions and ETAs use
-truck speeds. TomTom's `vehicleWeight` is the *gross* vehicle weight, but
-the user enters *load* weight, so we add a typical empty tractor-trailer
-weight (see EMPTY_TRUCK_LB).
+TomTom's `vehicleWeight` is the gross weight, but the user enters the load,
+so a typical empty tractor-trailer weight is added (EMPTY_TRUCK_LB).
 """
 
 from __future__ import annotations
@@ -23,7 +21,7 @@ from ..domain.geo import Point
 log = logging.getLogger(__name__)
 
 BASE = "https://api.tomtom.com"
-TIMEOUT_S = 25
+TIMEOUT_S = 20  # two sequential calls (main + detours) must fit Vercel's 60 s limit
 EMPTY_TRUCK_LB = 35_000  # typical empty Class 8 tractor + 53' trailer
 LB_TO_KG = 0.45359237
 
@@ -61,7 +59,6 @@ def calculate_routes(
     *,
     max_alternatives: int = 2,
     via_circle: tuple[Point, int] | None = None,
-    client: httpx.Client | None = None,
 ) -> list[RawRoute]:
     """Primary route plus up to `max_alternatives` alternatives (TomTom may return fewer)."""
     locations = [f"{origin[0]:.6f},{origin[1]:.6f}"]
@@ -85,20 +82,14 @@ def calculate_routes(
         ("departAt", depart),
         ("maxAlternatives", max_alternatives),
         ("routeRepresentation", "polyline"),
-        ("extendedRouteRepresentation", "travelTime"),
-        ("instructionsType", "coded"),  # fallback source for the time profile
+        ("extendedRouteRepresentation", "travelTime"),  # per-point drive times
     ]
     url = f"{BASE}/routing/1/calculateRoute/{':'.join(locations)}/json"
 
-    own_client = client is None
-    client = client or httpx.Client(timeout=TIMEOUT_S)
     try:
-        response = client.get(url, params=params)
+        response = httpx.get(url, params=params, timeout=TIMEOUT_S)
     except httpx.HTTPError as exc:
         raise RoutingError("Could not reach the routing service. Please try again.") from exc
-    finally:
-        if own_client:
-            client.close()
 
     if response.status_code == 400:
         detail = _error_detail(response)
@@ -129,25 +120,10 @@ def _parse_route(route: dict) -> RawRoute:
 
 
 def _time_profile(route: dict, n_points: int, total_s: float) -> list[tuple[int, float]]:
-    """
-    (point index, cumulative seconds). Prefer the per-point `progress` array
-    (extendedRouteRepresentation=travelTime); fall back to guidance instructions.
-    Always anchored at (0, 0) and (last, total), and kept strictly increasing in index.
-    """
-    raw = [
-        (int(p["pointIndex"]), float(p["travelTimeInSeconds"]))
-        for p in route.get("progress", [])
-        if "travelTimeInSeconds" in p
-    ]
-    if len(raw) < 2:
-        raw = [
-            (int(i["pointIndex"]), float(i["travelTimeInSeconds"]))
-            for i in route.get("guidance", {}).get("instructions", [])
-            if "pointIndex" in i and "travelTimeInSeconds" in i
-        ]
-
+    """(point index, cumulative drive seconds), anchored at both ends and strictly increasing in index."""
     profile = [(0, 0.0)]
-    for idx, secs in sorted(raw):
+    for p in sorted(route.get("progress", []), key=lambda p: p["pointIndex"]):
+        idx, secs = int(p["pointIndex"]), float(p.get("travelTimeInSeconds", -1))
         if 0 < idx < n_points - 1 and idx > profile[-1][0] and secs >= profile[-1][1]:
             profile.append((idx, secs))
     profile.append((n_points - 1, max(total_s, profile[-1][1])))
@@ -157,13 +133,18 @@ def _time_profile(route: dict, n_points: int, total_s: float) -> list[tuple[int,
 def _no_route_message(detail: str) -> str:
     """Turn TomTom's technical "no route" reasons into plain advice for the user."""
     if "MAP_MATCHING_FAILURE" in detail:
-        which = "destination" if detail.split("MAP_MATCHING_FAILURE:", 1)[-1].strip().lower().startswith("destination") else "origin"
+        reason = detail.split("MAP_MATCHING_FAILURE:", 1)[-1].strip().lower()
+        which = "destination" if reason.startswith("destination") else "origin"
         return f"The {which} isn't near any road a truck can reach. Pick a point on or next to a road."
-    if "ProductId" in detail:
-        # TomTom splits the world into map regions and can't route between some
-        # of them: across oceans, or between continents such as Europe and Asia.
-        return "No truck route found: these places are in map regions that can't be connected by road (for example across an ocean, or between continents)."
-    return "No truck route found between these places. No road connects them (for example an island, or a gap such as the Darién Gap), or every road is closed to trucks."
+    if "ProductId" in detail:  # TomTom map regions that can't be routed between
+        return (
+            "No truck route found: these places are in map regions that can't be connected by road "
+            "(for example across an ocean, or between continents)."
+        )
+    return (
+        "No truck route found between these places. No road connects them (for example an island, "
+        "or a gap such as the Darién Gap), or every road is closed to trucks."
+    )
 
 
 def _error_detail(response: httpx.Response) -> str:

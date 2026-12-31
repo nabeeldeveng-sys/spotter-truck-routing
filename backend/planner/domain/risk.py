@@ -1,20 +1,11 @@
 """
-Weather risk classification for a single checkpoint.
+Weather risk for one checkpoint: the assessment's table plus its load rules.
 
-Implements the assessment's risk table and load rules exactly. The table
-shares its edge values between columns (e.g. rain 0.25 appears in both
-"0.10–0.25" and "0.25–0.50"), so we use these half-open intervals:
+The table repeats edge values between columns (rain 0.25 is in "0.10–0.25"
+and "0.25–0.50"). A shared edge belongs to the higher band, except No Travel,
+which the table defines as ">1.00" / ">3.0", so 1.00 in and 3.0 in stay Severe.
 
-    Wind (gust mph)   Low <25 | Mod [25,35) | High [35,45) | Severe [45,55) | No Travel >=55
-    Rain (in/hr)      Low <0.10 | Mod [0.10,0.25) | High [0.25,0.50) | Severe [0.50,1.00] | No Travel >1.00
-    Snow (in/hr)      Low <0.5 | Mod [0.5,1.0) | High [1.0,2.0) | Severe [2.0,3.0] | No Travel >3.0
-
-That is, a shared edge value belongs to the *higher* band, except at the
-top where the table says ">1.00" / ">3.0" for No Travel, so 1.00 and 3.0
-are still Severe.
-
-Wind uses gust speed (safety-first: gusts are what tip over high-profile
-trucks). If the forecast has no gust value we fall back to sustained wind.
+Wind uses gust speed, falling back to sustained wind when there is no gust.
 """
 
 from __future__ import annotations
@@ -43,9 +34,14 @@ _LABELS = {
     RiskLevel.NO_TRAVEL: "No Travel",
 }
 
-# Load-rule weight thresholds (lb). Rules apply to loads strictly above these.
-LOAD_NO_TRAVEL_LB = 30_000  # 45–54 mph + >30,000 lb -> No Travel
-LOAD_SEVERE_LB = 40_000  # 35–44 mph + >40,000 lb -> Severe
+# Lower edges of Moderate, High, Severe, No Travel (also used by the heatmap).
+WIND_EDGES = (25.0, 35.0, 45.0, 55.0)
+RAIN_EDGES = (0.10, 0.25, 0.50, 1.00)
+SNOW_EDGES = (0.5, 1.0, 2.0, 3.0)
+
+# Load rules apply to loads strictly above these.
+LOAD_NO_TRAVEL_LB = 30_000  # 45–54 mph + >30,000 lb → No Travel
+LOAD_SEVERE_LB = 40_000  # 35–44 mph + >40,000 lb → Severe
 
 
 @dataclass(frozen=True)
@@ -108,15 +104,13 @@ def classify_snow(in_per_hr: float) -> RiskLevel:
 
 
 def apply_load_rules(wind_mph: float, load_lb: float) -> RiskLevel:
-    """Wind level after the load rules. Heavier loads escalate high winds."""
-    base = classify_wind(wind_mph)
-    if wind_mph >= 55:
-        return RiskLevel.NO_TRAVEL  # any load
-    if 45 <= wind_mph < 55 and load_lb > LOAD_NO_TRAVEL_LB:
+    """Wind level after the load rules (≥55 mph is already No Travel for any load)."""
+    level = classify_wind(wind_mph)
+    if level == RiskLevel.SEVERE and load_lb > LOAD_NO_TRAVEL_LB:
         return RiskLevel.NO_TRAVEL
-    if 35 <= wind_mph < 45 and load_lb > LOAD_SEVERE_LB:
-        return max(base, RiskLevel.SEVERE)
-    return base
+    if level == RiskLevel.HIGH and load_lb > LOAD_SEVERE_LB:
+        return RiskLevel.SEVERE
+    return level
 
 
 def assess(weather: Weather, load_lb: float) -> RiskAssessment:

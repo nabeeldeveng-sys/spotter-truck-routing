@@ -31,9 +31,8 @@ def test_point_at_mile_interpolates_and_clamps():
 
 def test_simplify_keeps_endpoints_and_drops_collinear_points():
     pts = straight_route(100, n=500)
-    simple = geo.simplify(pts, tolerance_deg=1e-4)
-    assert simple[0] == pts[0] and simple[-1] == pts[-1]
-    assert len(simple) == 2
+    kept = geo.simplify_indices(pts, tolerance_deg=1e-4)
+    assert kept == [0, len(pts) - 1]
 
 
 # --- checkpoint placement ----------------------------------------------------
@@ -70,7 +69,7 @@ def test_etas_follow_routing_time_profile():
     cum = geo.cumulative_miles(pts)
     mid_mile = cum[mid]
     profile = [(0, 0.0), (mid, mid_mile / 50 * 3600), (len(pts) - 1, mid_mile / 50 * 3600 + (200 - mid_mile) / 25 * 3600)]
-    cps = sampling.build_checkpoints(pts, profile, 200, DEPART, 25)
+    cps = sampling.build_checkpoints(pts, sampling.MileTimeline.build(pts, profile, 200), DEPART, 25)
 
     etas = [c.eta for c in cps]
     assert etas == sorted(etas), "ETAs must increase along the route"
@@ -82,7 +81,7 @@ def test_etas_follow_routing_time_profile():
 def test_router_length_rescales_mile_markers():
     pts = straight_route(100)
     profile = [(0, 0.0), (len(pts) - 1, 7200.0)]
-    cps = sampling.build_checkpoints(pts, profile, total_length_mi=110, depart_at=DEPART, interval_mi=50)
+    cps = sampling.build_checkpoints(pts, sampling.MileTimeline.build(pts, profile, 110), depart_at=DEPART, interval_mi=50)
     assert cps[-1].mile == pytest.approx(110)
 
 
@@ -127,8 +126,9 @@ def test_hos_pushes_checkpoint_etas_later():
     pts = straight_route(650)
     profile = [(0, 0.0), (len(pts) - 1, 13 * H)]  # 50 mph
     stops = hos.plan_rest_stops(13 * H)
-    plain = sampling.build_checkpoints(pts, profile, 650, DEPART, 50)
-    with_hos = sampling.build_checkpoints(pts, profile, 650, DEPART, 50, stops)
+    timeline = sampling.MileTimeline.build(pts, profile, 650)
+    plain = sampling.build_checkpoints(pts, timeline, DEPART, 50)
+    with_hos = sampling.build_checkpoints(pts, timeline, DEPART, 50, stops)
     assert with_hos[-1].eta - plain[-1].eta == timedelta(hours=10, minutes=30)
     assert with_hos[1].eta == plain[1].eta  # mile 50, before any stop
 
@@ -142,6 +142,11 @@ from planner.domain import heatmap  # noqa: E402
 def test_heatmap_grid_stays_within_weather_budget(miles):
     grid = heatmap.build_grid([straight_route(miles)])
     assert 0 < len(grid.cells) <= heatmap.MAX_CELLS
+
+
+def test_heatmap_grid_stays_within_budget_for_a_hostile_path():
+    zigzag = [(-60 + 120 * (i % 2), -170 + i * 3) for i in range(110)]  # pole-to-pole sweeps
+    assert len(heatmap.build_grid([zigzag]).cells) <= heatmap.MAX_CELLS
 
 
 def test_heatmap_grid_covers_the_route():
@@ -160,3 +165,8 @@ def test_heatmap_grid_covers_the_route():
 )
 def test_continuous_wind_index(value, expected):
     assert heatmap.continuous_level(value, heatmap.WIND_EDGES) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("gust, load, expected", [(38, 35_000, 2.3), (38, 45_000, 3.0), (47, 35_000, 4.0), (47, 25_000, 3.2)])
+def test_heatmap_wind_index_applies_load_rules(gust, load, expected):
+    assert heatmap.wind_index(gust, load) == pytest.approx(expected)

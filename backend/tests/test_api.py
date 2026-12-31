@@ -190,3 +190,47 @@ def test_reverse_geocode_falls_back_to_coordinates():
 
 def test_reverse_geocode_validates_coordinates():
     assert Client().get("/api/reverse-geocode", {"lat": 135, "lon": 0}).status_code == 400
+
+
+@respx.mock
+def test_each_checkpoint_uses_the_forecast_for_its_own_eta():
+    """A storm in one forecast hour flags exactly the checkpoints whose ETA falls in that hour."""
+    depart = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) + timedelta(hours=3)
+    storm_hour = int((depart + timedelta(hours=2)).timestamp())  # the hour ending 2 h after departure
+    respx.route(host="api.tomtom.com").mock(side_effect=fakes.tomtom_handler([fakes.line(fakes.ORIGIN, fakes.DEST)]))
+    respx.route(host="api.open-meteo.com").mock(
+        side_effect=fakes.openmeteo_handler(lambda lat, lon, ts: (40.0, 60.0, 0, 0) if ts == storm_hour else (5.0, 8.0, 0, 0))
+    )
+
+    data = post("/api/plan", plan_body(depart_at=depart.isoformat(), interval_mi=10)).json()
+    checkpoints = data["routes"][0]["checkpoints"]
+    in_storm_hour = [c for c in checkpoints if storm_hour - 3600 < datetime.fromisoformat(c["eta"]).timestamp() <= storm_hour]
+    assert in_storm_hour, "test route should have checkpoints in the storm hour"
+    for c in checkpoints:
+        assert (c["level"] == "No Travel") == (c in in_storm_hour)
+
+
+@respx.mock
+def test_missing_forecast_counts_as_moderate():
+    respx.route(host="api.tomtom.com").mock(side_effect=fakes.tomtom_handler([fakes.line(fakes.ORIGIN, fakes.DEST)]))
+    respx.route(host="api.open-meteo.com").mock(side_effect=fakes.openmeteo_handler(lambda *_: (None, None, None, None)))
+
+    cp = post("/api/plan", plan_body()).json()["routes"][0]["checkpoints"][0]
+    assert cp["level"] == "Moderate" and cp["weather"] is None
+    assert "No forecast" in cp["reasons"][0]
+
+
+def test_unexpected_error_returns_json(monkeypatch):
+    def boom(_):
+        raise KeyError("routes")
+
+    monkeypatch.setattr("planner.services.plan_trip", boom)
+    response = post("/api/plan", plan_body())
+    assert response.status_code == 502
+    assert "error" in response.json()
+
+
+def test_heatmap_rejects_out_of_range_coordinates():
+    body = {"paths": [[[0, 0], [500, 95]]], "depart_at": datetime.now(timezone.utc).isoformat(), "load_lb": 0}
+    response = post("/api/heatmap", body)
+    assert response.status_code == 400

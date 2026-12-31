@@ -1,6 +1,4 @@
-"""
-Small geometry helpers. Points are (lat, lon) tuples in degrees; distances in miles.
-"""
+"""Geometry helpers. Points are (lat, lon) in degrees; distances in miles."""
 
 from __future__ import annotations
 
@@ -53,17 +51,8 @@ def interpolate(xs: list[float], ys: list[float], x: float) -> float:
     return ys[i] + (ys[i + 1] - ys[i]) * t
 
 
-def simplify(points: list[Point], tolerance_deg: float) -> list[Point]:
-    return [points[i] for i in simplify_indices(points, tolerance_deg)]
-
-
 def simplify_indices(points: list[Point], tolerance_deg: float) -> list[int]:
-    """
-    Ramer–Douglas–Peucker simplification (iterative, so long routes can't
-    hit Python's recursion limit). Keeps the shape while dropping points that
-    deviate less than `tolerance_deg` from the line, which shrinks the payload
-    sent to the browser by 10–50x. Returns the indices of the kept points.
-    """
+    """Indices kept by Ramer–Douglas–Peucker (iterative, so long routes can't hit the recursion limit)."""
     if len(points) < 3:
         return list(range(len(points)))
     keep = [False] * len(points)

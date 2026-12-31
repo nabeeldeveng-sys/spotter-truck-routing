@@ -1,10 +1,4 @@
-"""
-Django settings for the truck-routing planner.
-
-The backend is stateless: it calls TomTom and Open-Meteo, runs the risk
-logic and returns JSON. No database, no auth, no sessions, so it runs
-cleanly as a Vercel serverless function.
-"""
+"""Settings for a stateless JSON API: no database, auth or sessions, so it runs as a Vercel function."""
 
 import os
 from pathlib import Path
@@ -29,11 +23,9 @@ _load_dotenv(BASE_DIR.parent / ".env")
 DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key" if DEBUG else "")
 if not SECRET_KEY:
-    # Django refuses to start without one; fail loudly with a clear message.
     raise RuntimeError("DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is not true")
 
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
-# Vercel preview/production URLs.
 ALLOWED_HOSTS += [".vercel.app"]
 
 TOMTOM_API_KEY = os.environ.get("TOMTOM_API_KEY", "")
@@ -55,8 +47,7 @@ DATABASES: dict = {}
 
 CACHES = {
     "default": {
-        # Per-instance and ephemeral. Good enough to avoid repeat API calls
-        # while one serverless instance stays warm.
+        # Per instance and lost on cold start; only saves repeat API calls.
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
         "TIMEOUT": 30 * 60,
         "OPTIONS": {"MAX_ENTRIES": 5000},

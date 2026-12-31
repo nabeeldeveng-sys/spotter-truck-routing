@@ -1,17 +1,11 @@
 """
-Open-Meteo hourly forecast client.
+Open-Meteo hourly forecasts.
 
-Quota-friendly by design (free tier is ~10,000 locations/day):
-  * Points are snapped to a 0.1° grid (~7 mi), finer than the forecast
-    models resolve, so nearby checkpoints share one lookup.
-  * Results are cached per (grid cell, UTC day); repeated plans and the
-    heatmap reuse what earlier requests fetched.
-  * Many locations go in one request (Open-Meteo accepts lists of
-    coordinates), and batches run in parallel.
+Points snap to a 0.1° grid (~7 mi) so nearby checkpoints share a lookup;
+results are cached per (cell, UTC day); batches of locations go in parallel.
 
-Time convention: Open-Meteo's hourly precipitation and gusts are totals/maxima
-over the *preceding* hour, so the value stamped 11:00 describes 10:00–11:00.
-`weather_at` therefore reads the hour that ends at or after the ETA.
+Hourly precipitation and gusts cover the preceding hour (11:00 = 10:00–11:00),
+so `weather_at` reads the hour ending at or after the ETA.
 """
 
 from __future__ import annotations
@@ -36,7 +30,7 @@ GRID_DEG = 0.1
 BATCH_SIZE = 100
 MAX_WORKERS = 6
 CACHE_TTL_S = 60 * 60
-TIMEOUT_S = 20
+TIMEOUT_S = 12
 
 Cell = tuple[float, float]
 
@@ -61,9 +55,6 @@ class HourlyForecast:
             return None
         ts = math.ceil(when.timestamp() / 3600) * 3600  # hour ending at/after `when`
         return series.get(ts)
-
-    def series(self, cell: Cell) -> dict[int, Weather]:
-        return self._data.get(cell, {})
 
 
 def fetch_forecast(points: list[tuple[float, float]], start: datetime, end: datetime) -> HourlyForecast:

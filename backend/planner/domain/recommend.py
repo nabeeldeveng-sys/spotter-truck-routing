@@ -1,26 +1,13 @@
 """
-Route summary statistics and the recommendation ranking.
+Route summaries and the recommendation ranking.
 
-The assessment's preference order is:
-    1. fewest Severe miles  2. fewest High miles
-    3. lowest average risk  4. shortest travel time
+Order: fewest No Travel miles (added: the spec ranks No Travel above Severe
+but leaves it out of the list), fewest Severe miles, fewest High miles, lowest
+average risk, shortest time. Mileage compares at 0.1 mi.
 
-We add one rule in front of it: fewest **No Travel** miles. The spec
-defines No Travel as worse than Severe but leaves it out of the list, and
-a route with a No Travel segment must never beat one without.
-
-Ranking is lexicographic: a later criterion only breaks ties in the
-earlier ones. Mileage is compared at 0.1 mi so floating-point noise can't
-decide the result.
-
-Average risk uses a tolerance (AVG_RISK_TOLERANCE). Read literally, the
-spec lets any difference in average risk beat any difference in time; with
-real data that picked a route 5 h 46 min longer to avoid ~50 Moderate miles
-on a 1,000-mile trip (average 0.05 vs 0.00). Routes whose average risk is
-within 0.10 of each other (roughly "10% of the route one level worse") are
-treated as equally safe, and travel time decides between them, which is what
-"balancing weather risk and travel time" asks for. Severe and High miles
-stay strict.
+Average risks within AVG_RISK_TOLERANCE count as equal, so travel time decides.
+Read literally, the spec would take a route 5 h 46 min longer to dodge ~50
+Moderate miles on a 1,000-mile trip (0.05 vs 0.00); see the README.
 """
 
 from __future__ import annotations
@@ -78,11 +65,9 @@ def summarize(
 
 def rank(summaries: list[RouteSummary]) -> list[RouteSummary]:
     """
-    Best route first, built in tiers so the tolerance stays consistent:
-    take the safest remaining route, group every route with the same strict
-    mileage and an average risk within the tolerance of it, order that group by
-    travel time, then repeat with what's left. (A plain sort with a "within
-    0.10" comparison isn't transitive: 0.00 ≈ 0.08 ≈ 0.16, but 0.00 ≠ 0.16.)
+    Best first, in tiers: the safest remaining route plus every route with the
+    same mileage key and an average risk within tolerance of it, ordered by time.
+    (A sort with a "within 0.10" comparator isn't transitive: 0.00 ≈ 0.08 ≈ 0.16.)
     """
     remaining = sorted(summaries, key=lambda s: (s.mileage_key(), s.avg_risk, s.duration_s))
     ranked: list[RouteSummary] = []
@@ -106,11 +91,7 @@ def safer(a: RouteSummary, b: RouteSummary) -> bool:
 
 
 def explain(ranked: list[RouteSummary], names: dict[str, str]) -> str:
-    """
-    One or two sentences on why the top route won. If it isn't the fastest
-    route, we lead with the trade-off against the fastest one, since that's the
-    question a driver asks: "why not the quickest way?"
-    """
+    """Why the top route won; if it isn't the fastest, explain the trade-off against the fastest."""
     if not ranked:
         return ""
     best = ranked[0]
@@ -126,7 +107,8 @@ def explain(ranked: list[RouteSummary], names: dict[str, str]) -> str:
     fastest = min(ranked, key=lambda s: s.duration_s)
     if fastest.route_id != best.route_id:
         extra = format_duration(best.duration_s - fastest.duration_s)
-        return f"{_advantage(best, fastest, a)} than the fastest option, {names[fastest.route_id]}, for {extra} more travel time."
+        fastest_name = names[fastest.route_id]
+        return f"{_advantage(best, fastest, a)} than the fastest option, {fastest_name}, for {extra} more travel time."
 
     runner = ranked[1]
     b = names[runner.route_id]
@@ -141,7 +123,8 @@ def explain(ranked: list[RouteSummary], names: dict[str, str]) -> str:
 def _advantage(best: RouteSummary, other: RouteSummary, name: str, lead: bool = True) -> str:
     """Name the first criterion where `best` beats `other`, e.g. 'Route B has 18 fewer Severe miles'."""
     prefix = f"{name} has " if lead else "it has "
-    for attr, label in (("no_travel_mi", "No Travel miles"), ("severe_mi", "Severe miles"), ("high_mi", "High-risk miles")):
+    criteria = (("no_travel_mi", "No Travel miles"), ("severe_mi", "Severe miles"), ("high_mi", "High-risk miles"))
+    for attr, label in criteria:
         diff = round(getattr(other, attr), 1) - round(getattr(best, attr), 1)
         if diff > 0:
             return f"{prefix}{diff:.0f} fewer {label}"
