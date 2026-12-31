@@ -191,7 +191,16 @@ def _prepare_route(raw: tomtom.RawRoute, req: TripRequest) -> dict:
 
 HEATMAP_HOURS = 48
 # Byte encodings for the heatmap payload: value = byte * scale.
-HEATMAP_SCALES = {"composite": 4 / 255, "gust": 1.0, "rain": 0.01, "snow": 0.02}
+# *_index are 0–4 risk indices per hazard (overall risk = their max, done in the
+# browser); gust/rain/snow are raw values for hover tooltips.
+HEATMAP_SCALES = {
+    "wind_index": 4 / 255,
+    "rain_index": 4 / 255,
+    "snow_index": 4 / 255,
+    "gust": 1.0,
+    "rain": 0.01,
+    "snow": 0.02,
+}
 
 
 def build_heatmap(paths: list[list[geo.Point]], depart_at: datetime, load_lb: float) -> dict:
@@ -217,7 +226,9 @@ def build_heatmap(paths: list[list[geo.Point]], depart_at: datetime, load_lb: fl
                 for buf in layers.values():
                     buf.append(0)
                 continue
-            layers["composite"].append(byte(heatmap.composite_index(w, load_lb), HEATMAP_SCALES["composite"]))
+            layers["wind_index"].append(byte(heatmap.wind_index(w.effective_wind_mph, load_lb), HEATMAP_SCALES["wind_index"]))
+            layers["rain_index"].append(byte(heatmap.rain_index(w.rain_in), HEATMAP_SCALES["rain_index"]))
+            layers["snow_index"].append(byte(heatmap.snow_index(w.snow_in), HEATMAP_SCALES["snow_index"]))
             layers["gust"].append(byte(w.effective_wind_mph, HEATMAP_SCALES["gust"]))
             layers["rain"].append(byte(w.rain_in, HEATMAP_SCALES["rain"]))
             layers["snow"].append(byte(w.snow_in, HEATMAP_SCALES["snow"]))

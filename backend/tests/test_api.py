@@ -137,8 +137,31 @@ def test_heatmap_payload_shape():
     assert response.status_code == 200, response.content
     data = response.json()
     assert len(data["frames"]) == 49
-    composite = base64.b64decode(data["data"]["composite"])
-    assert len(composite) == 49 * len(data["cells"])
+    wind = base64.b64decode(data["data"]["wind_index"])
+    assert len(wind) == 49 * len(data["cells"])
     # 40 mph gusts -> continuous index 2.5 -> byte round(2.5 / (4/255)) = 159
-    assert set(composite) == {159}
+    assert set(wind) == {159}
+    # 0.3 in/hr rain -> index 2.2 -> byte 140
+    assert set(base64.b64decode(data["data"]["rain_index"])) == {140}
     assert set(base64.b64decode(data["data"]["gust"])) == {40}
+
+
+@respx.mock
+def test_reverse_geocode_returns_address_label():
+    respx.route(host="api.tomtom.com", path__startswith="/search/2/reverseGeocode/").mock(
+        return_value=fakes.httpx.Response(200, json={"addresses": [{"address": {"freeformAddress": "Skellytown, TX 79080"}}]})
+    )
+    response = Client().get("/api/reverse-geocode", {"lat": 35.5, "lon": -101.2})
+    assert response.status_code == 200
+    assert response.json() == {"lat": 35.5, "lon": -101.2, "label": "Skellytown, TX 79080"}
+
+
+@respx.mock
+def test_reverse_geocode_falls_back_to_coordinates():
+    respx.route(host="api.tomtom.com").mock(return_value=fakes.httpx.Response(500))
+    response = Client().get("/api/reverse-geocode", {"lat": 35.5, "lon": -101.2})
+    assert response.json()["label"] == "35.5000, -101.2000"
+
+
+def test_reverse_geocode_validates_coordinates():
+    assert Client().get("/api/reverse-geocode", {"lat": 135, "lon": 0}).status_code == 400

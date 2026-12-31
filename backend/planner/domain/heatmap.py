@@ -134,9 +134,13 @@ def wind_index(gust_mph: float, load_lb: float) -> float:
     return level
 
 
+def rain_index(rain_in: float) -> float:
+    return continuous_level(rain_in, RAIN_EDGES)
+
+
+def snow_index(snow_in: float) -> float:
+    return continuous_level(snow_in, SNOW_EDGES)
+
+
 def composite_index(w: Weather, load_lb: float) -> float:
-    return max(
-        wind_index(w.effective_wind_mph, load_lb),
-        continuous_level(w.rain_in, RAIN_EDGES),
-        continuous_level(w.snow_in, SNOW_EDGES),
-    )
+    return max(wind_index(w.effective_wind_mph, load_lb), rain_index(w.rain_in), snow_index(w.snow_in))

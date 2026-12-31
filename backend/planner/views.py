@@ -5,7 +5,7 @@ from rest_framework.response import Response
 
 from . import services
 from .clients import openmeteo, tomtom
-from .serializers import HeatmapRequestSerializer, PlanRequestSerializer
+from .serializers import HeatmapRequestSerializer, PlanRequestSerializer, PointSerializer
 
 
 def _error(message: str, code: int) -> Response:
@@ -26,6 +26,18 @@ def geocode(request):
         return Response({"results": tomtom.search_places(query[:200])})
     except tomtom.RoutingError as exc:
         return _error(exc.user_message, exc.status)
+
+
+@api_view(["GET"])
+def reverse_geocode(request):
+    serializer = PointSerializer(data=request.query_params)
+    serializer.is_valid(raise_exception=True)
+    lat, lon = serializer.validated_data["lat"], serializer.validated_data["lon"]
+    try:
+        label = tomtom.reverse_geocode(lat, lon)
+    except tomtom.RoutingError as exc:
+        return _error(exc.user_message, exc.status)
+    return Response({"lat": lat, "lon": lon, "label": label})
 
 
 @api_view(["POST"])

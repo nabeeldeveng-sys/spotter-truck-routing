@@ -11,9 +11,12 @@ PAST_GRACE = timedelta(minutes=10)  # "now" typed a few minutes ago is still fin
 MAX_LOAD_LB = 80_000
 
 
-class PlaceSerializer(serializers.Serializer):
+class PointSerializer(serializers.Serializer):
     lat = serializers.FloatField(min_value=-90, max_value=90)
     lon = serializers.FloatField(min_value=-180, max_value=180)
+
+
+class PlaceSerializer(PointSerializer):
     label = serializers.CharField(max_length=300, required=False, allow_blank=True)
 
 

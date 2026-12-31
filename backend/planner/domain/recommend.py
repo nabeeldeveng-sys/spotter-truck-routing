@@ -10,8 +10,17 @@ defines No Travel as worse than Severe but leaves it out of the list, and
 a route with a No Travel segment must never beat one without.
 
 Ranking is lexicographic: a later criterion only breaks ties in the
-earlier ones. Mileage is compared at 0.1 mi and average risk at 0.01, so
-floating-point noise can't decide the result.
+earlier ones. Mileage is compared at 0.1 mi so floating-point noise can't
+decide the result.
+
+Average risk uses a tolerance (AVG_RISK_TOLERANCE). Read literally, the
+spec lets any difference in average risk beat any difference in time; with
+real data that picked a route 5 h 46 min longer to avoid ~50 Moderate miles
+on a 1,000-mile trip (average 0.05 vs 0.00). Routes whose average risk is
+within 0.10 of each other (roughly "10% of the route one level worse") are
+treated as equally safe, and travel time decides between them, which is what
+"balancing weather risk and travel time" asks for. Severe and High miles
+stay strict.
 """
 
 from __future__ import annotations
@@ -19,6 +28,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .risk import RiskLevel
+
+AVG_RISK_TOLERANCE = 0.10
 
 
 @dataclass(frozen=True)
@@ -34,14 +45,9 @@ class RouteSummary:
     avg_risk: float  # distance-weighted mean of risk scores, 0 (Low) .. 4 (No Travel)
     max_level: RiskLevel
 
-    def sort_key(self) -> tuple:
-        return (
-            round(self.no_travel_mi, 1),
-            round(self.severe_mi, 1),
-            round(self.high_mi, 1),
-            round(self.avg_risk, 2),
-            self.duration_s,
-        )
+    def mileage_key(self) -> tuple[float, float, float]:
+        """Criteria compared strictly: No Travel, Severe, High miles."""
+        return (round(self.no_travel_mi, 1), round(self.severe_mi, 1), round(self.high_mi, 1))
 
 
 def summarize(
@@ -71,8 +77,32 @@ def summarize(
 
 
 def rank(summaries: list[RouteSummary]) -> list[RouteSummary]:
-    """Best route first."""
-    return sorted(summaries, key=RouteSummary.sort_key)
+    """
+    Best route first, built in tiers so the tolerance stays consistent:
+    take the safest remaining route, group every route with the same strict
+    mileage and an average risk within the tolerance of it, order that group by
+    travel time, then repeat with what's left. (A plain sort with a "within
+    0.10" comparison isn't transitive: 0.00 ≈ 0.08 ≈ 0.16, but 0.00 ≠ 0.16.)
+    """
+    remaining = sorted(summaries, key=lambda s: (s.mileage_key(), s.avg_risk, s.duration_s))
+    ranked: list[RouteSummary] = []
+    while remaining:
+        head = remaining[0]
+        tier = [
+            s
+            for s in remaining
+            if s.mileage_key() == head.mileage_key() and s.avg_risk - head.avg_risk < AVG_RISK_TOLERANCE
+        ]
+        ranked += sorted(tier, key=lambda s: s.duration_s)
+        remaining = [s for s in remaining if s not in tier]
+    return ranked
+
+
+def safer(a: RouteSummary, b: RouteSummary) -> bool:
+    """True if `a` is meaningfully safer than `b` under the ranking rules."""
+    if a.mileage_key() != b.mileage_key():
+        return a.mileage_key() < b.mileage_key()
+    return b.avg_risk - a.avg_risk >= AVG_RISK_TOLERANCE
 
 
 def explain(ranked: list[RouteSummary], names: dict[str, str]) -> str:
@@ -100,16 +130,12 @@ def explain(ranked: list[RouteSummary], names: dict[str, str]) -> str:
 
     runner = ranked[1]
     b = names[runner.route_id]
-    if _risk_key(runner) > _risk_key(best):
+    if safer(best, runner):
         return f"{a} is the fastest route and also the safest: {_advantage(best, runner, a, lead=False)} than {b}."
     gap = runner.duration_s - best.duration_s
     if gap >= 60:
         return f"Weather risk is equal, so {a} wins on time: {format_duration(gap)} faster than {b}."
     return f"{a} and {b} are effectively equal on risk and time."
-
-
-def _risk_key(s: RouteSummary) -> tuple:
-    return s.sort_key()[:4]
 
 
 def _advantage(best: RouteSummary, other: RouteSummary, name: str, lead: bool = True) -> str:

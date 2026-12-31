@@ -198,3 +198,26 @@ def search_places(query: str, limit: int = 6) -> list[dict]:
         )
     cache.set(cache_key, results, 60 * 60)
     return results
+
+
+def reverse_geocode(lat: float, lon: float) -> str:
+    """Nearest address label for a map click. Falls back to coordinates."""
+    fallback = f"{lat:.4f}, {lon:.4f}"
+    cache_key = f"tt-rev:{lat:.4f}:{lon:.4f}"
+    if (hit := cache.get(cache_key)) is not None:
+        return hit
+    try:
+        response = httpx.get(
+            f"{BASE}/search/2/reverseGeocode/{lat:.6f},{lon:.6f}.json",
+            params={"key": _key(), "radius": 10_000},
+            timeout=10,
+        )
+    except httpx.HTTPError:
+        return fallback
+    if response.status_code != 200:
+        log.warning("tomtom reverse %s: %s", response.status_code, response.text[:300])
+        return fallback
+    addresses = response.json().get("addresses", [])
+    label = (addresses[0].get("address", {}).get("freeformAddress") if addresses else "") or fallback
+    cache.set(cache_key, label, 60 * 60)
+    return label

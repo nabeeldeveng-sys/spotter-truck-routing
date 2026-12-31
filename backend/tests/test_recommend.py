@@ -44,9 +44,32 @@ def test_severe_outranks_high():
 
 
 def test_average_risk_breaks_mileage_tie():
-    ranked = rank([route("a", avg=0.9), route("b", avg=0.4)])
+    ranked = rank([route("a", avg=0.9), route("b", avg=0.4, hours=10.5)])
     assert ids(ranked) == ["b", "a"]
-    assert explain(ranked, NAMES) == "Route B is the fastest route and also the safest: it has lower average risk (0.40 vs 0.90) than Route A."
+    assert explain(ranked, NAMES) == (
+        "Route B has lower average risk (0.40 vs 0.90) than the fastest option, Route A, for 30 min more travel time."
+    )
+
+
+def test_fastest_and_safest_route_says_so():
+    ranked = rank([route("a", avg=0.9, hours=11), route("b", avg=0.4, hours=10)])
+    assert explain(ranked, NAMES) == (
+        "Route B is the fastest route and also the safest: it has lower average risk (0.40 vs 0.90) than Route A."
+    )
+
+
+def test_tiny_average_risk_difference_does_not_beat_hours_of_travel():
+    # Real case: Chicago->Denver, a few breezy miles on the fast route.
+    ranked = rank([route("a", avg=0.05, hours=24.4), route("c", avg=0.0, hours=30.2)])
+    assert ids(ranked) == ["a", "c"]
+    assert explain(ranked, NAMES).startswith("Weather risk is equal, so Route A wins on time")
+
+
+def test_average_risk_tolerance_is_consistent_across_a_chain():
+    # 0.00 ~ 0.08 ~ 0.16, but 0.00 vs 0.16 is a real difference.
+    ranked = rank([route("a", avg=0.16, hours=8), route("b", avg=0.08, hours=9), route("c", avg=0.0, hours=10)])
+    # Tier 1 = routes within 0.10 of the safest (c, b), ordered by time; then a.
+    assert ids(ranked) == ["b", "c", "a"]
 
 
 def test_travel_time_is_last_tiebreaker():
@@ -64,6 +87,11 @@ def test_no_travel_is_a_hard_gate():
 def test_floating_point_noise_does_not_decide():
     ranked = rank([route("a", severe=10.000001, hours=9), route("b", severe=10.0, hours=10)])
     assert ids(ranked) == ["a", "b"]  # severe miles tie at 0.1 mi; A is faster
+
+
+def test_tolerance_never_overrides_severe_miles():
+    ranked = rank([route("a", severe=1, avg=0.01, hours=5), route("b", avg=0.05, hours=9)])
+    assert ids(ranked) == ["b", "a"]
 
 
 def test_warns_when_every_route_has_no_travel():
