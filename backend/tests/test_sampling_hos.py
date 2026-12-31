@@ -1,0 +1,133 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from planner.domain import geo, hos, sampling
+
+DEPART = datetime(2027, 1, 5, 8, 0, tzinfo=timezone.utc)
+
+
+def straight_route(miles: float, n: int = 200) -> list[geo.Point]:
+    """A north-south line `miles` long starting at (35, -100)."""
+    end = geo.offset_point((35.0, -100.0), 0, miles)
+    return [(35.0 + (end[0] - 35.0) * i / (n - 1), -100.0) for i in range(n)]
+
+
+# --- geo -------------------------------------------------------------------
+
+
+def test_haversine_known_distance():
+    # Dallas -> Houston is ~225 miles as the crow flies.
+    assert geo.haversine_mi((32.7767, -96.7970), (29.7604, -95.3698)) == pytest.approx(225, abs=3)
+
+
+def test_point_at_mile_interpolates_and_clamps():
+    pts = straight_route(100)
+    cum = geo.cumulative_miles(pts)
+    assert geo.haversine_mi(pts[0], geo.point_at_mile(pts, cum, 40)) == pytest.approx(40, rel=1e-3)
+    assert geo.point_at_mile(pts, cum, -5) == pts[0]
+    assert geo.point_at_mile(pts, cum, 999) == pts[-1]
+
+
+def test_simplify_keeps_endpoints_and_drops_collinear_points():
+    pts = straight_route(100, n=500)
+    simple = geo.simplify(pts, tolerance_deg=1e-4)
+    assert simple[0] == pts[0] and simple[-1] == pts[-1]
+    assert len(simple) == 2
+
+
+# --- checkpoint placement ----------------------------------------------------
+
+
+@pytest.mark.parametrize("interval", sampling.ALLOWED_INTERVALS_MI)
+def test_checkpoint_spacing(interval):
+    miles = sampling.checkpoint_miles(237, interval)
+    assert miles[0] == 0 and miles[-1] == 237
+    gaps = [b - a for a, b in zip(miles, miles[1:])]
+    assert all(g == pytest.approx(interval) for g in gaps[:-1])
+    assert 0 < gaps[-1] <= interval + sampling.MIN_FINAL_GAP_MI
+
+
+def test_no_duplicate_checkpoint_at_destination():
+    # 100 mi at 25 mi spacing: 0, 25, 50, 75, 100 (not 100 twice).
+    assert sampling.checkpoint_miles(100, 25) == [0, 25, 50, 75, 100]
+    # A regular checkpoint within 1 mile of the end is dropped.
+    assert sampling.checkpoint_miles(100.5, 25) == [0, 25, 50, 75, 100.5]
+
+
+def test_owned_miles_sum_to_route_length():
+    miles = sampling.checkpoint_miles(237, 25)
+    owned = sampling.owned_miles(miles)
+    assert sum(owned) == pytest.approx(237)
+    assert owned[0] == pytest.approx(12.5)  # half of the first gap
+    assert owned[1] == pytest.approx(25)
+
+
+def test_etas_follow_routing_time_profile():
+    pts = straight_route(200)
+    # Router says: first half at 50 mph (2 h), second half at 25 mph (4 h).
+    mid = len(pts) // 2
+    cum = geo.cumulative_miles(pts)
+    mid_mile = cum[mid]
+    profile = [(0, 0.0), (mid, mid_mile / 50 * 3600), (len(pts) - 1, mid_mile / 50 * 3600 + (200 - mid_mile) / 25 * 3600)]
+    cps = sampling.build_checkpoints(pts, profile, 200, DEPART, 25)
+
+    etas = [c.eta for c in cps]
+    assert etas == sorted(etas), "ETAs must increase along the route"
+    by_mile = {round(c.mile): c for c in cps}
+    assert by_mile[50].eta == DEPART + timedelta(hours=1)  # 50 mi at 50 mph
+    assert by_mile[200].eta - DEPART == pytest.approx(timedelta(hours=6), abs=timedelta(minutes=2))
+
+
+def test_router_length_rescales_mile_markers():
+    pts = straight_route(100)
+    profile = [(0, 0.0), (len(pts) - 1, 7200.0)]
+    cps = sampling.build_checkpoints(pts, profile, total_length_mi=110, depart_at=DEPART, interval_mi=50)
+    assert cps[-1].mile == pytest.approx(110)
+
+
+# --- HOS ---------------------------------------------------------------------
+
+H = 3600
+
+
+def test_no_stops_on_short_trip():
+    assert hos.plan_rest_stops(6 * H) == []
+
+
+def test_arriving_exactly_at_limit_needs_no_stop():
+    assert hos.plan_rest_stops(8 * H) == []
+
+
+def test_break_at_8h_and_rest_at_11h():
+    stops = hos.plan_rest_stops(12 * H)
+    assert [(s.kind, s.drive_s / H) for s in stops] == [("break", 8), ("rest", 11)]
+
+
+def test_long_trip_repeats_the_cycle():
+    # After each 10 h rest the clocks reset; the trip ends exactly when the
+    # next break would be due (30 h), so no stop is needed there.
+    stops = hos.plan_rest_stops(30 * H)
+    assert [(s.kind, s.drive_s / H) for s in stops] == [
+        ("break", 8),
+        ("rest", 11),
+        ("break", 19),
+        ("rest", 22),
+    ]
+
+
+def test_elapsed_time_includes_stops():
+    stops = hos.plan_rest_stops(12 * H)
+    assert hos.elapsed_seconds(7 * H, stops) == 7 * H
+    assert hos.elapsed_seconds(9 * H, stops) == 9 * H + 30 * 60
+    assert hos.elapsed_seconds(12 * H, stops) == 12 * H + 30 * 60 + 10 * H
+
+
+def test_hos_pushes_checkpoint_etas_later():
+    pts = straight_route(650)
+    profile = [(0, 0.0), (len(pts) - 1, 13 * H)]  # 50 mph
+    stops = hos.plan_rest_stops(13 * H)
+    plain = sampling.build_checkpoints(pts, profile, 650, DEPART, 50)
+    with_hos = sampling.build_checkpoints(pts, profile, 650, DEPART, 50, stops)
+    assert with_hos[-1].eta - plain[-1].eta == timedelta(hours=10, minutes=30)
+    assert with_hos[1].eta == plain[1].eta  # mile 50, before any stop
